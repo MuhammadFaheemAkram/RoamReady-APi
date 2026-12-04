@@ -1,0 +1,53 @@
+# Tokyo: from the iOS app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: tokyo
+name: Tokyo
+country: Japan
+description: A dazzling blend of ultramodern skylines and centuries-old temples and gardens.
+imageUrl: https://picsum.photos/seed/roamready-tokyo/800/600
+travelTips:
+- Get a Suica or Pasmo IC card for trains, buses, and convenience stores.
+- Cash is still king in many small shops and restaurants.
+- Trains stop around midnight — plan your route home in advance.
+timeZone: Asia/Tokyo
+latitude: 35.6812
+longitude: 139.7671
+
+places:
+
+- id: tokyo-sensoji
+  name: Senso-ji Temple
+  description: Tokyo's oldest temple, approached through the lantern-lined Nakamise street.
+  category: CULTURE
+  imageUrl: https://picsum.photos/seed/roamready-sensoji/600/400
+  rating: 4.6
+  latitude: 35.7148
+  longitude: 139.7967
+
+- id: tokyo-skytree
+  name: Tokyo Skytree
+  description: A 634-metre broadcasting tower with observation decks over the metropolis.
+  category: LANDMARK
+  imageUrl: https://picsum.photos/seed/roamready-skytree/600/400
+  rating: 4.5
+  latitude: 35.7101
+  longitude: 139.8107
+
+- id: tokyo-tsukiji
+  name: Tsukiji Outer Market
+  description: A bustling food market famed for fresh sushi and street snacks.
+  category: FOOD
+  imageUrl: https://picsum.photos/seed/roamready-tsukiji/600/400
+  rating: 4.7
+  latitude: 35.6654
+  longitude: 139.7707
+
+- id: tokyo-ueno
+  name: Ueno Park
+  description: A sprawling park with museums, a zoo, and celebrated cherry blossoms.
+  category: NATURE
+  imageUrl: https://picsum.photos/seed/roamready-ueno/600/400
+  rating: 4.4
+  latitude: 35.7156
+  longitude: 139.7745

@@ -1,0 +1,40 @@
+# ---------------------------------------------------------------------------
+# RUNTIME dependencies (what the server needs). Pinned.
+# The same async stack as Evently, Momentum, ConnectHub and DevJourney. New
+# tools arrive with the phase that needs them (Redis + arq and firebase-admin
+# in Phase 4, httpx retries for OpenStreetMap in Phase 7, OpenTelemetry in Phase 8).
+#
+# PostGIS needs NO Python package: it lives inside PostgreSQL. We send its SQL
+# functions (ST_DWithin, ST_Distance, ...) through SQLAlchemy's `func`, and the
+# location columns are computed BY THE DATABASE from plain latitude/longitude
+# numbers (app/models/catalog.py), so Python never handles a geometry object.
+# On your machine install the dev set instead:  pip install -r requirements-dev.txt
+# ---------------------------------------------------------------------------
+
+# Web framework (+ uvicorn server, httpx, and the `fastapi` CLI).
+fastapi[standard]==0.165.0
+uvicorn==0.54.0
+
+# ORM. The [asyncio] extra installs greenlet (SQLAlchemy's bridge for running
+# its sync internals under `await`; see alembic/env.py).
+SQLAlchemy[asyncio]==2.1.9
+
+# The ASYNC PostgreSQL driver.
+asyncpg==0.32.0
+
+# Database migrations (async template).
+alembic==1.20.1
+
+# Validation / settings.
+pydantic==2.14.4
+pydantic-settings==2.16.3
+
+# Authentication (as in every earlier project):
+#   pwdlib[argon2]: Argon2id password hashing (CPU-heavy: runs OFF the event loop)
+#   PyJWT:          signs and verifies access tokens
+pwdlib[argon2]==0.4.2
+PyJWT==2.15.1
+
+# Reads the catalog's content files (content/cities/*.yaml, "content as code").
+# Always yaml.safe_load: plain yaml.load can build arbitrary Python objects.
+PyYAML==6.0.3

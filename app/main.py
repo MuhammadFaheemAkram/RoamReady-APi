@@ -1,0 +1,57 @@
+"""
+Application entry point.
+
+Run (project root, virtual env active):
+    fastapi dev app/main.py --port 8010
+
+Docs:  http://127.0.0.1:8010/docs
+(8000 Movie, 8001 SpendWise, 8002 Evently, 8003/8005 fake push providers,
+8004 Momentum, 8006/8007 ConnectHub, 8008 DevJourney.)
+
+ONE PROCESS, ONE EVENT LOOP (as in every async project so far): every
+`async def` endpoint runs on it, taking turns at each `await`.
+"""
+
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+
+from app.api.router import api_router
+from app.api.routes import health
+from app.core.config import settings
+from app.core.database import engine
+from app.core.exceptions import register_exception_handlers
+from app.core.logging import setup_logging
+from app.core.middleware import request_context_middleware
+
+# Configure logging FIRST, so everything below can log.
+setup_logging(settings.log_level, settings.log_json)
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def lifespan(api: FastAPI) -> AsyncIterator[None]:
+    """Startup before `yield`, shutdown after it."""
+    yield  # the app serves requests while we're paused here
+    await engine.dispose()
+
+
+app = FastAPI(
+    lifespan=lifespan,
+    title=settings.app_name,
+    version=settings.app_version,
+    description=(
+        "Async FastAPI + PostGIS backend for the RoamReady travel-guide apps (Android and iOS): "
+        "accounts and settings, and the shared travel catalog (cities and places with real "
+        "coordinates) with HTTP caching. Later phases add nearby search, offline sync of saved "
+        "places and itineraries, shared trips, route planning, offline city packs and "
+        "OpenStreetMap ingestion."
+    ),
+)
+
+register_exception_handlers(app)
+app.middleware("http")(request_context_middleware)
+app.include_router(health.router)
+app.include_router(api_router, prefix=settings.api_v1_prefix)

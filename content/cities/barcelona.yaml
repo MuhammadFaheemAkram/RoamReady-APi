@@ -1,0 +1,53 @@
+# Barcelona: from the iOS app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: barcelona
+name: Barcelona
+country: Spain
+description: Gaudí's surreal architecture, Mediterranean beaches, and a legendary food scene.
+imageUrl: https://picsum.photos/seed/roamready-barcelona/800/600
+travelTips:
+- Buy a T-casual card for 10 metro or bus journeys at a discount.
+- Lunch is typically served from 2pm and dinner after 9pm.
+- Keep an eye on belongings in crowded tourist areas like La Rambla.
+timeZone: Europe/Madrid
+latitude: 41.3874
+longitude: 2.1686
+
+places:
+
+- id: barcelona-sagrada
+  name: Sagrada Família
+  description: Gaudí's still-unfinished basilica, a UNESCO World Heritage masterpiece.
+  category: LANDMARK
+  imageUrl: https://picsum.photos/seed/roamready-sagrada/600/400
+  rating: 4.8
+  latitude: 41.4036
+  longitude: 2.1744
+
+- id: barcelona-guell
+  name: Park Güell
+  description: A whimsical park of mosaics and organic forms overlooking the city.
+  category: NATURE
+  imageUrl: https://picsum.photos/seed/roamready-guell/600/400
+  rating: 4.6
+  latitude: 41.4145
+  longitude: 2.1527
+
+- id: barcelona-boqueria
+  name: La Boqueria Market
+  description: A vibrant covered market off La Rambla brimming with local produce.
+  category: FOOD
+  imageUrl: https://picsum.photos/seed/roamready-boqueria/600/400
+  rating: 4.5
+  latitude: 41.3817
+  longitude: 2.1716
+
+- id: barcelona-picasso
+  name: Picasso Museum
+  description: Five medieval palaces housing an extensive Picasso collection.
+  category: MUSEUM
+  imageUrl: https://picsum.photos/seed/roamready-picasso/600/400
+  rating: 4.5
+  latitude: 41.3852
+  longitude: 2.181

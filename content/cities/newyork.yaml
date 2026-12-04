@@ -1,0 +1,53 @@
+# New York: from the iOS app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: newyork
+name: New York
+country: United States
+description: The city that never sleeps — world-class museums, parks, and skyline views at every turn.
+imageUrl: https://picsum.photos/seed/roamready-newyork/800/600
+travelTips:
+- A 7-day unlimited MetroCard or OMNY pays off after about 12 rides.
+- Tipping 18–20% is customary at restaurants.
+- Walk the High Line at sunset for skyline views and street food nearby.
+timeZone: America/New_York
+latitude: 40.7128
+longitude: -74.006
+
+places:
+
+- id: newyork-centralpark
+  name: Central Park
+  description: An 843-acre green oasis in the heart of Manhattan.
+  category: NATURE
+  imageUrl: https://picsum.photos/seed/roamready-centralpark/600/400
+  rating: 4.8
+  latitude: 40.7829
+  longitude: -73.9654
+
+- id: newyork-met
+  name: The Met
+  description: The Metropolitan Museum of Art, spanning 5,000 years of world culture.
+  category: MUSEUM
+  imageUrl: https://picsum.photos/seed/roamready-met/600/400
+  rating: 4.8
+  latitude: 40.7794
+  longitude: -73.9632
+
+- id: newyork-statueofliberty
+  name: Statue of Liberty
+  description: The iconic copper statue welcoming visitors in New York Harbor.
+  category: LANDMARK
+  imageUrl: https://picsum.photos/seed/roamready-liberty/600/400
+  rating: 4.7
+  latitude: 40.6892
+  longitude: -74.0445
+
+- id: newyork-chelseamarket
+  name: Chelsea Market
+  description: A food hall and shopping destination in a former factory building.
+  category: SHOPPING
+  imageUrl: https://picsum.photos/seed/roamready-chelsea/600/400
+  rating: 4.5
+  latitude: 40.7424
+  longitude: -74.0061

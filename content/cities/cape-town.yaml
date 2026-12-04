@@ -1,0 +1,44 @@
+# Cape Town: from the Android app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: cape-town
+name: Cape Town
+country: South Africa
+description: A dramatic coastal city framed by Table Mountain and rich cultural history.
+imageUrl: https://images.unsplash.com/photo-1580060839134-75a5edca2e99
+travelTips:
+- Check mountain weather first
+- Use registered transport after dark
+- Reserve summer activities early
+timeZone: Africa/Johannesburg
+latitude: -33.9249
+longitude: 18.4241
+
+places:
+
+- id: table-mountain
+  name: Table Mountain
+  description: Sweeping city and ocean views from a flat-topped landmark.
+  category: NATURE
+  imageUrl: https://images.unsplash.com/photo-1580060839134-75a5edca2e99
+  rating: 4.9
+  latitude: -33.9628
+  longitude: 18.4098
+
+- id: zeitz-mocaa
+  name: Zeitz MOCAA
+  description: Contemporary African art in a transformed grain silo.
+  category: MUSEUM
+  imageUrl: https://images.unsplash.com/photo-1561214115-f2f134cc4912
+  rating: 4.6
+  latitude: -33.9086
+  longitude: 18.4227
+
+- id: bo-kaap
+  name: Bo-Kaap
+  description: Colorful streets and living Cape Malay heritage.
+  category: CULTURE
+  imageUrl: https://images.unsplash.com/photo-1577948000111-9c970dfe3743
+  rating: 4.5
+  latitude: -33.9205
+  longitude: 18.4148

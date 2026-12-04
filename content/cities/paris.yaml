@@ -1,0 +1,53 @@
+# Paris: from the iOS app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: paris
+name: Paris
+country: France
+description: The City of Light, famed for its art, cafés, and iconic boulevards along the Seine.
+imageUrl: https://picsum.photos/seed/roamready-paris/800/600
+travelTips:
+- Buy a Navigo pass for unlimited metro and bus rides.
+- Many museums are free on the first Sunday of each month.
+- Carry a reusable bottle — public fountains offer free drinking water.
+timeZone: Europe/Paris
+latitude: 48.8566
+longitude: 2.3522
+
+places:
+
+- id: paris-eiffel
+  name: Eiffel Tower
+  description: The 330-metre wrought-iron landmark offering panoramic views over Paris.
+  category: LANDMARK
+  imageUrl: https://picsum.photos/seed/roamready-eiffel/600/400
+  rating: 4.7
+  latitude: 48.8584
+  longitude: 2.2945
+
+- id: paris-louvre
+  name: Louvre Museum
+  description: The world's largest art museum, home to the Mona Lisa and countless masterpieces.
+  category: MUSEUM
+  imageUrl: https://picsum.photos/seed/roamready-louvre/600/400
+  rating: 4.8
+  latitude: 48.8606
+  longitude: 2.3376
+
+- id: paris-lecomptoir
+  name: Le Comptoir Bistro
+  description: A classic Left Bank bistro serving seasonal French plates.
+  category: FOOD
+  imageUrl: https://picsum.photos/seed/roamready-comptoir/600/400
+  rating: 4.5
+  latitude: 48.8521
+  longitude: 2.3389
+
+- id: paris-luxembourg
+  name: Luxembourg Gardens
+  description: Elegant formal gardens perfect for a relaxed afternoon stroll.
+  category: NATURE
+  imageUrl: https://picsum.photos/seed/roamready-luxembourg/600/400
+  rating: 4.6
+  latitude: 48.8462
+  longitude: 2.3372

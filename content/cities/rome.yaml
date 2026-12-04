@@ -1,0 +1,53 @@
+# Rome: from the iOS app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: rome
+name: Rome
+country: Italy
+description: An open-air museum where ancient ruins, Baroque fountains, and espresso culture meet.
+imageUrl: https://picsum.photos/seed/roamready-rome/800/600
+travelTips:
+- Refill your bottle at the free 'nasoni' fountains across the city.
+- Book Colosseum and Vatican tickets online to skip long queues.
+- Standing at the bar for coffee is cheaper than sitting at a table.
+timeZone: Europe/Rome
+latitude: 41.9028
+longitude: 12.4964
+
+places:
+
+- id: rome-colosseum
+  name: Colosseum
+  description: The vast ancient amphitheatre at the centre of Imperial Rome.
+  category: LANDMARK
+  imageUrl: https://picsum.photos/seed/roamready-colosseum/600/400
+  rating: 4.8
+  latitude: 41.8902
+  longitude: 12.4922
+
+- id: rome-vatican
+  name: Vatican Museums
+  description: A staggering art collection culminating in the Sistine Chapel.
+  category: MUSEUM
+  imageUrl: https://picsum.photos/seed/roamready-vatican/600/400
+  rating: 4.7
+  latitude: 41.9065
+  longitude: 12.4536
+
+- id: rome-trastevere
+  name: Trattoria in Trastevere
+  description: Cosy trattorias serving Roman classics like cacio e pepe.
+  category: FOOD
+  imageUrl: https://picsum.photos/seed/roamready-trastevere/600/400
+  rating: 4.6
+  latitude: 41.8894
+  longitude: 12.47
+
+- id: rome-trevi
+  name: Trevi Fountain
+  description: The Baroque masterpiece where visitors toss a coin to ensure a return.
+  category: CULTURE
+  imageUrl: https://picsum.photos/seed/roamready-trevi/600/400
+  rating: 4.7
+  latitude: 41.9009
+  longitude: 12.4833

@@ -1,0 +1,258 @@
+# RoamReady API
+
+The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioProjects/RoamReady`, iOS: `~/BitFuse/iOS/RoamReady`). It is the 7th backend in this learning series, and the first with **maps**: every city and place has real coordinates, stored with **PostGIS**.
+
+- **Stack:** async FastAPI, SQLAlchemy 2 (`AsyncSession`, asyncpg), Alembic, PostgreSQL 18 + PostGIS 3.6, pytest. It is the same stack as Evently, Momentum, ConnectHub and DevJourney.
+- **Port:** 8010.
+- **Plan:** [docs/ROADMAP.md](docs/ROADMAP.md) has 8 backend phases, then the Android and iOS integrations (7A/7B).
+
+**Phase 1 (this version):**
+- accounts, login and settings;
+- the merged catalog (8 cities, 29 places) with coordinates;
+- public catalog reads with HTTP caching.
+
+---
+
+## The catalog: what it is, and why both apps share one
+
+### 1. Two kinds of data in a travel app
+
+| | The catalog | Your data (Phase 3) |
+| --- | --- | --- |
+| What | cities, places, travel tips | saved places, trips, visited ticks |
+| Written by | the RoamReady team (files in `content/`) | you, in the app |
+| Read by | everyone, without logging in | only you, and from Phase 4 the people you share a trip with |
+| Changes | rarely | all the time, often offline |
+| Cache | public: a CDN may keep it | private: never cached by anyone else |
+
+Phase 1 builds the left column. Your data points AT catalog ids (`belem-tower`), so it is built on top in Phase 3.
+
+### 2. What the two apps had before
+
+Both apps are offline-first: the screens read only the local database, and a fake service fills it. But the two fakes have **different catalogs**:
+
+- **Android:** Lisbon, Kyoto and Cape Town, with 9 places (`belem-tower`, `fushimi-inari`, ...).
+- **iOS:** Paris, Tokyo, New York, Rome and Barcelona, with 20 places (`paris-eiffel`, `tokyo-sensoji`, ...).
+- **Neither has coordinates**, so neither can show distances, "near me" or a map pin.
+
+### 3. What we built: one catalog, eight cities, for both apps
+
+All 8 cities and all 29 places, with the **apps' own ids, texts and images kept**. Each city is one YAML file in `content/cities/`. For each one I added:
+- **coordinates** (latitude, longitude) for every city centre and every place;
+- the city's **time zone** (`Europe/Lisbon`). From Phase 5, "Day 1 in Tokyo" means a day in Tokyo.
+
+### 4. Why merge, instead of one catalog per app?
+
+- **One content set to maintain.** A typo is fixed once, for both platforms.
+- **A trip shared from an iPhone to an Android phone (Phase 4) must point at places BOTH apps know.** With two catalogs, an Android user would open a shared Paris trip and see unknown ids.
+- **Keeping the existing ids** means the saved places and trips already on a phone still match after the apps switch to the server (their 7A phase).
+
+### 5. How the catalog gets into the database: content as code
+
+```text
+content/cities/lisbon.yaml ──load_content()──> checked Python objects ──import_content()──> cities + places
+    (reviewed in git)          (app/domain/content.py)                  (app/services/catalog_import.py)
+```
+
+**The content check** refuses bad files, and lists every problem at once:
+- typos in keys;
+- bad ids, and duplicate place ids across files;
+- `http://` links;
+- unknown time zones;
+- places more than **50 km** from their city's centre. This one check catches swapped latitude/longitude and lost minus signs (Cape Town is at -33.9; +33.9 is in Lebanon).
+
+**The import** works per city:
+- It compares a **hash of each city's content**. Unchanged cities aren't touched.
+- A changed city gets **version + 1**.
+- A city or place removed from the files is **RETIRED**, never deleted: trips may still point at it.
+- Running it twice changes nothing, so it is safe after every deploy.
+
+### 6. How the apps download it: HTTP caching
+
+| Request | Answer | Size (measured) |
+| --- | --- | --- |
+| `GET /cities` | 8 city cards, `ETag: "cities-v1-f1"` | 4,196 bytes |
+| `GET /cities/lisbon/places` | 3 places, `ETag: "places-lisbon-all-v1-f1"` | 960 bytes |
+| the same, with `If-None-Match: <that ETag>` | **304, no body** | 0 bytes |
+
+Each city has its **own version**, so an edit in Rome doesn't make phones re-download Lisbon. Phase 6 turns these per-city versions into downloadable **offline city packs**.
+
+---
+
+## Quick Start
+
+### Setup (once)
+
+```bash
+cd ~/BitFuse/Python/roamready-api
+python3.15 -m venv .venv
+.venv/bin/pip install -r requirements-dev.txt
+```
+
+**Databases.** PostGIS must be installed in both databases. `CREATE EXTENSION` needs superuser rights, so run these as your own Postgres.app user (not `roamready_api_user`):
+
+```bash
+psql -h localhost -d postgres -c "CREATE ROLE roamready_api_user LOGIN PASSWORD '<a password>'"
+```
+
+```bash
+psql -h localhost -d postgres -c "CREATE DATABASE roamready_db OWNER roamready_api_user" -c "CREATE DATABASE roamready_test_db OWNER roamready_api_user"
+```
+
+```bash
+psql -h localhost -d roamready_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm"
+```
+
+```bash
+psql -h localhost -d roamready_test_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm"
+```
+
+**`.env`** (git-ignored) holds `DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET_KEY` (32+ characters) and `DEMO_USER_PASSWORD`.
+
+### Run
+
+```bash
+.venv/bin/alembic upgrade head
+```
+
+```bash
+.venv/bin/python -m scripts.seed_demo_data
+```
+
+```bash
+.venv/bin/uvicorn app.main:app --port 8010
+```
+
+Open http://127.0.0.1:8010/docs. The demo traveller is `demo@roamready.app`, with the password `DEMO_USER_PASSWORD` from `.env`.
+
+### Content and tests
+
+```bash
+.venv/bin/python -m scripts.import_content --check
+```
+
+```bash
+.venv/bin/python -m scripts.import_content
+```
+
+```bash
+.venv/bin/python -m pytest -q
+```
+
+```bash
+.venv/bin/python -m pyflakes app tests scripts alembic
+```
+
+---
+
+## API (Phase 1)
+
+All under `/api/v1`.
+
+| Method | Path | Login | What |
+| --- | --- | --- | --- |
+| POST | `/auth/register` | no | name + email + password → 201 (409 `EMAIL_TAKEN`) |
+| POST | `/auth/login` | no | form `username`/`password` (+ `X-Installation-ID`) → tokens |
+| POST | `/auth/refresh` | no | rotate the refresh token |
+| POST | `/auth/logout` | no | end this login, forget its device |
+| GET / PATCH | `/me` | yes | your account / your display name |
+| GET / PUT / DELETE | `/me/devices/...` | yes | the installations you're logged in on (+ push token, used from Phase 4) |
+| GET / PATCH | `/settings` | yes | `timeZone`, `distanceUnit` (KM / MI) |
+| GET | `/cities` | no | every city, A to Z, with `placeCount` and `version` |
+| GET | `/cities/{cityId}` | no | one city |
+| GET | `/cities/{cityId}/places` | no | its places, best rated first; `?category=FOOD` |
+| GET | `/places/{placeId}` | no | one place |
+
+Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
+
+**Errors** always have one shape: `{"detail", "code", "requestId"}`, plus `errors` for `VALIDATION_ERROR`.
+
+**Dates** are ISO-8601 UTC with a `Z`. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** (from Phase 2) are always in metres; `distanceUnit` only tells the apps how to show them.
+
+---
+
+## Project Structure
+
+```text
+roamready-api/
+├── app/
+│   ├── main.py                  the FastAPI app: middleware, error handlers, routers
+│   ├── api/
+│   │   ├── deps.py              dependency injection: DB session, current user, services
+│   │   ├── router.py            all /api/v1 routers + their documented errors
+│   │   └── routes/              auth, me, settings, catalog, health
+│   ├── core/                    config, database, errors, security, rate limits, logging,
+│   │                            middleware, the clock, HTTP caching (http_cache.py)
+│   ├── domain/
+│   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
+│   │   └── geo.py               haversine distance in plain Python
+│   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type
+│   ├── repositories/            queries for users, refresh tokens, devices
+│   ├── schemas/                 request/response shapes (camelCase JSON)
+│   └── services/                auth, account, devices, catalog reads, catalog import
+├── alembic/                     migrations
+├── content/cities/*.yaml        THE CATALOG: one file per city
+├── scripts/                     import_content, seed_demo_data
+├── tests/                       pytest, against a real PostgreSQL + PostGIS test database
+└── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
+```
+
+---
+
+## One Request, Start to Finish: `GET /api/v1/cities/lisbon/places` with an ETag
+
+1. **Middleware** (`app/core/middleware.py`) picks a request id.
+2. **Routing:** FastAPI matches `routes/catalog.py::list_places` and validates `?category` against the `PlaceCategory` enum (an unknown value is a 422).
+3. **Dependencies:** `CatalogServiceDep` gets a database session. There is no login: the catalog is public.
+4. **`service.city_version("lisbon")`** sends ONE query: `SELECT id, content_version FROM cities WHERE id = 'lisbon' AND status = 'ACTIVE'`. If there is no row, the answer is a **404**, even if the phone sent a tag.
+5. **The ETag** is built from the version: `"places-lisbon-all-v1-f1"`.
+6. **It matches `If-None-Match`?** Then the answer is a **304** with no body. No second query and no JSON. Done.
+7. **Otherwise** the service runs the second query (`... ORDER BY rating DESC, name, id`) and Pydantic turns the rows into camelCase JSON. The answer is a 200 with `ETag` and `Cache-Control: public, max-age=300`.
+8. **Middleware** adds `X-Request-ID` and logs one line: `GET /api/v1/cities/lisbon/places 200 3.1ms`.
+
+---
+
+## PostGIS in Two Minutes
+
+- **What it is:** an extension *inside* PostgreSQL. It adds the types `geometry`/`geography`, functions like `ST_Distance` and `ST_DWithin`, and the **GiST** spatial index. Python needs no package for it: we call its SQL functions.
+- **`geography`, not `geometry`:**
+  - `geometry` measures on a flat plane, in **degrees**. One degree of longitude is 111 km at the equator and 0 at the pole.
+  - `geography` measures on the round Earth, in **metres**. That is the right one for "how far is it?".
+- **Longitude comes first:** `ST_MakePoint(x = longitude, y = latitude)`. Swapping them is the classic bug. The content check and a test both guard against it.
+- **One source of truth:**
+  - `latitude`/`longitude` are plain columns.
+  - `location` is a **generated column** that PostgreSQL computes from them, so they can never disagree.
+  - Python never loads it (`deferred` + `raiseload`).
+- **SRID 4326** = WGS 84, the GPS coordinate system.
+
+```sql
+-- Try it (psql -h localhost -d roamready_db):
+SELECT p.name, round(ST_Distance(p.location, c.location)) AS metres_from_centre
+FROM places p JOIN cities c ON c.id = p.city_id
+WHERE c.id = 'lisbon';
+```
+
+---
+
+## Design Decisions (Phase 1)
+
+| Decision | Why |
+| --- | --- |
+| One merged catalog, the apps' ids kept | One content set; shared trips need places both apps know; saved data on phones keeps matching |
+| `geography(Point, 4326)` as a generated column from lat/lng | Metres on the real Earth; plain numbers for the apps; the two can't drift apart |
+| Retire, never delete | Trips and saved places (Phase 3) point at catalog rows |
+| A version per city + one for the catalog | An edit in Rome doesn't invalidate Lisbon; Phase 6's packs are per city |
+| An ETag from the version, not a hash of the body | The 304 path is one tiny query and builds no JSON |
+| No in-memory cache (DevJourney had one) | Each answer is 1–2 indexed queries over a few dozen rows; HTTP caching handles repeats |
+| Theme, auto-sync and cache expiry stay on the phone | They describe the device, not the person. Only `timeZone` and `distanceUnit` follow you |
+| `role` (TRAVELLER/EDITOR/ADMIN) from the start | Phases 6–7 need it; adding a column later to a full `users` table is a bigger migration |
+| Account deletion waits for Phase 4 | With shared trips, deleting an account means handing trips over first |
+
+---
+
+## Exercises
+
+1. Add `Porto` to `content/cities/` with two places, run `scripts.import_content`, and watch `/cities` change its ETag while `/cities/lisbon/places` keeps its old one.
+2. Put a place's latitude and longitude the wrong way round and run `import_content --check`. Read the error.
+3. In psql, find the two places in the whole catalog that are closest to each other, using `ST_Distance` on a self-join. (Phase 2 does this kind of query with an index.)
+4. Why does `GET /cities/kyoto` answer 404 instead of 304 for a retired city, even with `If-None-Match: *`? (Read `routes/catalog.py`.)

@@ -1,0 +1,22 @@
+# Virtual environment (recreate with: python3.15 -m venv .venv)
+.venv/
+
+# Secrets / local settings
+.env
+secrets/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+
+# Runtime files (Phase 6: built city packs in var/packs)
+var/
+
+# Hypothesis example database (Phase 2's property tests)
+.hypothesis/

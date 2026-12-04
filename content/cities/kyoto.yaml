@@ -1,0 +1,44 @@
+# Kyoto: from the Android app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: kyoto
+name: Kyoto
+country: Japan
+description: Temple gardens, traditional lanes, and seasonal cuisine reward slow exploration.
+imageUrl: https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e
+travelTips:
+- Start temple visits early
+- Respect quiet residential lanes
+- Keep cash for smaller shops
+timeZone: Asia/Tokyo
+latitude: 35.0116
+longitude: 135.7681
+
+places:
+
+- id: fushimi-inari
+  name: Fushimi Inari
+  description: Thousands of vermilion gates climb a wooded mountainside.
+  category: LANDMARK
+  imageUrl: https://images.unsplash.com/photo-1478436127897-769e1b3f0f36
+  rating: 4.8
+  latitude: 34.9671
+  longitude: 135.7727
+
+- id: railway-museum
+  name: Kyoto Railway Museum
+  description: Hands-on railway history with beautifully restored trains.
+  category: MUSEUM
+  imageUrl: https://images.unsplash.com/photo-1542051841857-5f90071e7989
+  rating: 4.6
+  latitude: 34.9871
+  longitude: 135.7424
+
+- id: nishiki-market
+  name: Nishiki Market
+  description: A narrow market lane filled with Kyoto specialties.
+  category: FOOD
+  imageUrl: https://images.unsplash.com/photo-1554797589-7241bb691973
+  rating: 4.3
+  latitude: 35.005
+  longitude: 135.7649

@@ -1,0 +1,218 @@
+"""
+CONTENT AS CODE: reading and checking the catalog's YAML files.
+
+    content/cities/
+      lisbon.yaml        one file per city: the city, then its places
+      kyoto.yaml
+      ...
+
+This module is PURE: files in, checked Python objects out. No database, no
+HTTP. scripts/import_content.py takes the result and writes it to the
+database (app/services/catalog_import.py).
+
+WHY FILES IN GIT, NOT ONLY A DATABASE? (the same reasons as DevJourney)
+  - review: a content change is a pull request ("Belém Tower closes Mondays");
+  - history: `git log content/` shows who changed what, and when;
+  - one source for every environment: dev, test and production load the
+    same files, so they never drift apart;
+  - tests: tests/test_content.py checks every file on every test run.
+Phase 6 adds editing through an admin API on top of this.
+
+WHAT IS CHECKED (errors name the file, so an editor can fix them)
+  - the shape: unknown keys, missing keys and wrong types are refused
+    (extra="forbid" catches typos like `travelTip:` for `travelTips:`);
+  - ids: lower-case slugs; a city's id is its FILE NAME; place ids unique
+    across ALL files (a place id is global: trips point at it);
+  - texts: not blank, sensible lengths; links https:// only (Android's
+    cleartext policy and iOS's ATS would block http anyway);
+  - the time zone is a real IANA name;
+  - GEOGRAPHY, the new part:
+      * latitude -90..90, longitude -180..180;
+      * every place is within 50 km of its city's centre. This one check
+        catches the classic mistakes: latitude and longitude swapped,
+        a minus sign lost (Cape Town is at -33.9, not 33.9, which is in
+        Lebanon), or a place filed under the wrong city;
+      * two places of one city are not at the SAME spot (< 5 m apart),
+        which is almost always a copy-paste of coordinates.
+"""
+
+import json
+import hashlib
+from pathlib import Path
+from typing import Annotated
+from zoneinfo import available_timezones
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator
+from pydantic.alias_generators import to_camel
+
+from app.domain.geo import haversine_m
+from app.models.enums import PlaceCategory
+
+# A slug: lower-case letters and digits, words joined by single hyphens.
+# "cape-town", "paris-eiffel" yes; "Cape_Town", "a--b", "-a" no.
+SLUG_PATTERN = r"^[a-z0-9]+(-[a-z0-9]+)*$"
+
+CitySlug = Annotated[str, StringConstraints(pattern=SLUG_PATTERN, min_length=2, max_length=60)]
+PlaceSlug = Annotated[str, StringConstraints(pattern=SLUG_PATTERN, min_length=2, max_length=80)]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
+Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=600)]
+Tip = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=200)]
+HttpsUrl = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https://\S+$", max_length=500)]
+
+# The geography checks (see the module docstring).
+MAX_PLACE_DISTANCE_FROM_CITY_M = 50_000
+MIN_DISTANCE_BETWEEN_PLACES_M = 5
+
+KNOWN_TIME_ZONES = available_timezones()
+
+
+class ContentError(Exception):
+    """The content files are invalid. `problems` lists every problem found (not just the first)."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__(f"{len(problems)} content problem(s):\n  - " + "\n  - ".join(problems))
+        self.problems = problems
+
+
+class ContentModel(BaseModel):
+    """camelCase keys in the files (imageUrl, travelTips), like the API; unknown keys refused."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid", frozen=True)
+
+
+class PlaceContent(ContentModel):
+    id: PlaceSlug
+    name: Name
+    description: Description
+    category: PlaceCategory
+    image_url: HttpsUrl
+    rating: float = Field(ge=0, le=5)
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
+class CityContent(ContentModel):
+    id: CitySlug
+    name: Name
+    country: Name
+    description: Description
+    image_url: HttpsUrl
+    travel_tips: list[Tip] = Field(min_length=1, max_length=10)
+    time_zone: str
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    places: list[PlaceContent] = Field(min_length=1)
+
+    @field_validator("time_zone")
+    @classmethod
+    def known_time_zone(cls, value: str) -> str:
+        if value not in KNOWN_TIME_ZONES:
+            raise ValueError(f"unknown time zone {value!r}; use an IANA name such as Europe/Lisbon")
+        return value
+
+    def content_hash(self) -> str:
+        """
+        SHA-256 of this city's content, places included, in a FIXED form:
+        the checked values as JSON with sorted keys, and the places sorted by
+        id. So re-indenting the YAML, adding a comment or reordering places
+        is "no change", while a fixed typo or a moved pin is a change.
+        """
+        data = self.model_dump(mode="json")
+        data["places"] = sorted(data["places"], key=lambda place: place["id"])
+        canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class Content(BaseModel):
+    """Every city (with its places), checked. Sorted by id, so the order never depends on the file system."""
+
+    cities: list[CityContent]
+
+    def counts(self) -> dict[str, int]:
+        place_count = 0
+        for city in self.cities:
+            place_count = place_count + len(city.places)
+        return {"cities": len(self.cities), "places": place_count}
+
+
+def _describe(error: ValidationError, file_name: str) -> list[str]:
+    """Pydantic's errors as one readable line each: 'lisbon.yaml: places.2.latitude: ...'."""
+    lines = []
+    for item in error.errors():
+        location = ".".join(str(part) for part in item["loc"])
+        lines.append(f"{file_name}: {location}: {item['msg']}")
+    return lines
+
+
+def _check_geography(city: CityContent, file_name: str) -> list[str]:
+    problems = []
+    for place in city.places:
+        distance = haversine_m(city.latitude, city.longitude, place.latitude, place.longitude)
+        if distance > MAX_PLACE_DISTANCE_FROM_CITY_M:
+            problems.append(
+                f"{file_name}: place {place.id!r} is {distance / 1000:.0f} km from {city.name}'s centre "
+                f"(max {MAX_PLACE_DISTANCE_FROM_CITY_M // 1000} km). Latitude and longitude swapped? A lost minus sign?"
+            )
+
+    # Every pair of places once: (0,1), (0,2), (1,2), ... A city has tens of
+    # places, so n*n/2 comparisons are nothing.
+    for first_index in range(len(city.places)):
+        for second_index in range(first_index + 1, len(city.places)):
+            first = city.places[first_index]
+            second = city.places[second_index]
+            distance = haversine_m(first.latitude, first.longitude, second.latitude, second.longitude)
+            if distance < MIN_DISTANCE_BETWEEN_PLACES_M:
+                problems.append(
+                    f"{file_name}: places {first.id!r} and {second.id!r} are {distance:.1f} m apart: copied coordinates?"
+                )
+    return problems
+
+
+def load_content(content_dir: Path) -> Content:
+    """Read and check every file in content_dir/cities. Raises ContentError listing ALL problems."""
+    cities_dir = content_dir / "cities"
+    files = sorted(cities_dir.glob("*.yaml"))
+    if not files:
+        raise ContentError([f"no city files in {cities_dir}"])
+
+    problems: list[str] = []
+    cities: list[CityContent] = []
+    for path in files:
+        try:
+            # safe_load: plain YAML only. yaml.load could build arbitrary Python objects.
+            raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as error:
+            problems.append(f"{path.name}: not valid YAML: {error}")
+            continue
+        if not isinstance(raw, dict):
+            problems.append(f"{path.name}: expected a city (a mapping of keys)")
+            continue
+
+        try:
+            city = CityContent.model_validate(raw)
+        except ValidationError as error:
+            problems.extend(_describe(error, path.name))
+            continue
+
+        # The file name IS the id: you find Lisbon in lisbon.yaml, always.
+        if path.stem != city.id:
+            problems.append(f"{path.name}: the id is {city.id!r}, but the file must be named after it ({city.id}.yaml)")
+        problems.extend(_check_geography(city, path.name))
+        cities.append(city)
+
+    # Place ids are GLOBAL (a trip stop points at "belem-tower", not at
+    # "lisbon/belem-tower"), so they must be unique across all files.
+    seen_places: dict[str, str] = {}
+    for city in cities:
+        for place in city.places:
+            if place.id in seen_places:
+                problems.append(f"place id {place.id!r} is used in both {seen_places[place.id]}.yaml and {city.id}.yaml")
+            else:
+                seen_places[place.id] = city.id
+
+    if problems:
+        raise ContentError(problems)
+
+    cities.sort(key=lambda city: city.id)
+    return Content(cities=cities)

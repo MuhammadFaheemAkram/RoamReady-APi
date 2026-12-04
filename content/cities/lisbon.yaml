@@ -1,0 +1,44 @@
+# Lisbon: from the Android app's demo data (same ids, texts and images).
+# Added for the server: coordinates (WGS 84 decimal degrees, the numbers a phone's GPS
+# gives) and the city's IANA time zone. Rules: app/domain/content.py.
+id: lisbon
+name: Lisbon
+country: Portugal
+description: Sunlit hills, tiled facades, and Atlantic flavors meet in Portugal's capital.
+imageUrl: https://images.unsplash.com/photo-1555881400-74d7acaacd8b
+travelTips:
+- Wear shoes with good grip
+- Carry a reusable transit card
+- Book popular restaurants ahead
+timeZone: Europe/Lisbon
+latitude: 38.7223
+longitude: -9.1393
+
+places:
+
+- id: belem-tower
+  name: Belém Tower
+  description: A riverside symbol of Portugal's Age of Discovery.
+  category: LANDMARK
+  imageUrl: https://images.unsplash.com/photo-1555881400-69a2384ed2e6
+  rating: 4.6
+  latitude: 38.6916
+  longitude: -9.216
+
+- id: gulbenkian
+  name: Gulbenkian Museum
+  description: An intimate collection spanning ancient and modern art.
+  category: MUSEUM
+  imageUrl: https://images.unsplash.com/photo-1564399579883-451a5d44ec08
+  rating: 4.7
+  latitude: 38.7372
+  longitude: -9.1546
+
+- id: time-out-market
+  name: Time Out Market
+  description: A lively hall gathering many of the city's favorite kitchens.
+  category: FOOD
+  imageUrl: https://images.unsplash.com/photo-1552566626-52f8b828add9
+  rating: 4.4
+  latitude: 38.7069
+  longitude: -9.1459
