@@ -24,7 +24,7 @@
   - `POST /me/deletion` with the hand-over to the longest-standing editor;
   - concurrency tests: two editors offline pushing at once, removal vs edit.
 
-  289 tests. The RoamReady Firebase files are still to come (see the Phase 4 summary). See [PHASE_4_SUMMARY.md](PHASE_4_SUMMARY.md).
+  289 tests. The RoamReady Firebase files arrived with Android 7B (project `roamready-1a9b6`). See [PHASE_4_SUMMARY.md](PHASE_4_SUMMARY.md).
 - **Phase 5 committed** (`5eb2ccf`, 2026-12-04):
   - trip dates in the city's calendar, stop days, notes, `visitedAt`; shortening a trip unschedules the stops past its end;
   - `/route`, `/optimize` (nearest neighbour + 2-opt, the fewest MOVE_STOPs) and `/split-days` (route first, cluster second), all as proposals the app pushes;
@@ -62,7 +62,8 @@
   - found and fixed: `X-Forwarded-For` spoofing past the rate limits; connection-pool churn (pool 20 + overflow 0).
 
   499 tests. See [PHASE_8_SUMMARY.md](PHASE_8_SUMMARY.md).
-- **Android 7A built, awaiting review** (2026-12-04, RoamReady Android `feature/api-binding`, uncommitted): sign-in and a session gate; the catalog from city packs only (manifest `If-None-Match`, SHA-256 checked); saved places and trips through an outbox of operations + a pull cursor (WorkManager); Room v2 migration that keeps v1's data and queues it; rename / delete / reorder (Kotlin port of the sort keys, checked against 311 vectors from this repo's code). 53 JVM + 34 device tests. Live check passed: v1 data uploaded at the first sign-in, 8 packs downloaded then 304, an offline delete sent within 5 s of reconnecting. See the app's docs/PHASE_7A_SUMMARY.md.
+- **Android 7A committed** (RoamReady Android `8617956`, 2026-12-04, RoamReady Android `feature/api-binding`, uncommitted): sign-in and a session gate; the catalog from city packs only (manifest `If-None-Match`, SHA-256 checked); saved places and trips through an outbox of operations + a pull cursor (WorkManager); Room v2 migration that keeps v1's data and queues it; rename / delete / reorder (Kotlin port of the sort keys, checked against 311 vectors from this repo's code). 53 JVM + 34 device tests. Live check passed: v1 data uploaded at the first sign-in, 8 packs downloaded then 304, an offline delete sent within 5 s of reconnecting. See the app's docs/PHASE_7A_SUMMARY.md.
+- **Android 7B committed** (2026-12-04, RoamReady Android `07aadd5`): invite links (share sheet, `roamready://invite`, preview, join), roles, leave, activity; trip dates/days/notes; the route computed on the phone (matches `/route` to the metre); Optimize and Split into days applied as outbox operations; Open in Maps; Near me with an offline fallback; account settings; FCM. Room v3 (`MIGRATION_2_3` resets the pull cursor). 76 JVM + 40 device tests. Live check passed, real push included: Firebase project `roamready-1a9b6` (files added 2026-12-04, gitignored), `PUSH_PROVIDER=fcm`; a collaborator's change reached the emulator as "Demo Friend added Colosseum", and the tap opens the trip (MainActivity is singleTask: with singleTop the tap lost the tripId).
 
 ---
 
