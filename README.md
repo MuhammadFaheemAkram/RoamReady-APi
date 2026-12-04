@@ -11,11 +11,17 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - the merged catalog (8 cities, 29 places) with coordinates;
 - public catalog reads with HTTP caching.
 
-**Phase 2 (this version):**
+**Phase 2:**
 - places near a point, nearest first, with distances in metres;
 - "which city am I in?" (city boxes, then the nearest city within 50 km);
 - one search box for cities and places that forgives typos and accents and prefers what's near you;
 - measured on 1M generated places, and checked with Hypothesis property tests.
+
+**Phase 3 (this version):**
+- your own saved places and trips (stops in order, ticked as visited), following you to any phone;
+- offline sync: the app pushes what it did (operations, safe to retry) and pulls what changed (a cursor that never skips a change);
+- stop order with sort keys, so two people moving stops offline never collide;
+- the demo traveller has a Lisbon trip.
 
 ---
 
@@ -157,7 +163,7 @@ Measure the spatial and trigram indexes on 1M generated places (uses the TEST da
 
 ---
 
-## API (Phases 1–2)
+## API (Phases 1–3)
 
 All under `/api/v1`.
 
@@ -178,6 +184,25 @@ All under `/api/v1`.
 | GET | `/cities/locate` | no | `?lat=&lng=` → `{match: INSIDE / NEARBY / NONE, city, distanceM}` (Phase 2) |
 | GET | `/search` | no | `?q=eifel&lat=&lng=&limit=10` → `{query, cities, places}` with a `score`; typos and accents are fine (Phase 2) |
 
+**Your data (Phase 3), login needed, never cached:**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | `/me/sync/push` | up to 100 operations (`SAVE_PLACE`, `CREATE_TRIP`, `ADD_STOP`, `MOVE_STOP`, ...), each answered `APPLIED` or `REJECTED` + a reason |
+| GET | `/me/sync/pull` | `?cursor=&limit=200` → `{changes: [{entity, id, deleted, record}], cursor, hasMore}` |
+| GET | `/me/saved-places` | your saved places, newest first |
+| GET | `/me/trips` | your trips, with `stopCount` and `visitedCount` |
+| GET | `/me/trips/{tripId}` | one trip and its stops, in order |
+
+```json
+POST /api/v1/me/sync/push
+{"operations": [
+  {"opId": "6f1c…", "type": "CREATE_TRIP", "tripId": "9b2e…", "cityId": "lisbon", "title": "Lisbon weekend"},
+  {"opId": "a83d…", "type": "ADD_STOP", "stopId": "c41a…", "tripId": "9b2e…", "placeId": "belem-tower", "sortKey": "V"}
+]}
+→ {"results": [{"opId": "6f1c…", "status": "APPLIED"}, {"opId": "a83d…", "status": "APPLIED"}]}
+```
+
 Nearby, locate and search answer with `Cache-Control: private, max-age=60` (they depend on where you are) and share a limit of 120 requests a minute per IP address (429 with `Retry-After` beyond it).
 
 Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
@@ -197,17 +222,20 @@ roamready-api/
 │   ├── api/
 │   │   ├── deps.py              dependency injection: DB session, current user, services
 │   │   ├── router.py            all /api/v1 routers + their documented errors
-│   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search, health
+│   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
+│   │                            trips (reads), sync (push, pull), health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py)
 │   ├── domain/
 │   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
-│   │   └── geo.py               haversine distance in plain Python
-│   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type
+│   │   ├── geo.py               haversine distance in plain Python
+│   │   └── fractional_index.py  sort keys for stop order (pure)
+│   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type;
+│   │                            trip.py + sync.py = your data, the change log and its triggers
 │   ├── repositories/            queries for users, refresh tokens, devices
 │   ├── schemas/                 request/response shapes (camelCase JSON)
 │   └── services/                auth, account, devices, catalog reads, catalog import,
-│                                geo (nearby, locate), search
+│                                geo (nearby, locate), search, trips, sync_push, sync_pull
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
 ├── scripts/                     import_content, seed_demo_data, measure_geo
@@ -302,6 +330,22 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | One rate limit for nearby, locate and search | They're public and each costs a real query |
 | `locate`, `nearby`, `search` can't be ids | They share paths with `/cities/{id}` and `/places/{id}` |
 
+## Design Decisions (Phase 3)
+
+| Decision | Why |
+| --- | --- |
+| The phone chooses the ids (UUIDs) | A trip made offline needs its id at once; no "temporary id → real id" step after syncing |
+| Operations, not whole objects, in the push | A rename on one phone and a tick on another both survive; "last push wins" per field |
+| One write path: the push | Online and offline go through the same rules; the REST endpoints only read |
+| Rejections per operation, 422 only for malformed ones | A rule (Paris place in a Lisbon trip) refuses one operation; a broken app request refuses the push |
+| opIds claimed with `ON CONFLICT DO NOTHING`, outcome stored | A retried push answers the same and applies nothing twice, even when both copies arrive at once |
+| Lock the trip row for every stop change | "Max 100 stops" and "once per trip" hold under concurrency; different trips never wait for each other |
+| Fractional sort keys, `COLLATE "C"`, rebalance past 24 characters | One row per move, no collisions between offline moves, keys stay short |
+| Snapshots of places in saved places and stops | A retired or edited catalog place doesn't change a plan you made |
+| Tombstones; delete wins | Other phones must hear about a deletion; editing a deleted trip is refused |
+| The change log written by triggers | No code path can forget to log; a no-change update logs nothing |
+| Pull cursor = (transaction id, log id), only below `xmin` | Rows appear in commit order, not id order; this cursor never skips a slow commit |
+
 ---
 
 ## Exercises
@@ -313,3 +357,6 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 5. (Phase 2) Run `scripts.measure_geo --places 200000`, then change the nearby query to `ST_Distance(...) < 2000` in `geo_service.py` and run `EXPLAIN ANALYZE` on it in psql. What changed in the plan?
 6. (Phase 2) In psql, find the `word_similarity` of your own typos of "Sagrada Família". Which ones fall under 0.5, and why?
 7. (Phase 2) Add a Hypothesis rule: `nearby` with a bigger radius never returns FEWER places than with a smaller one.
+8. (Phase 3) Log in as the demo traveller in `/docs`, pull, then push a `MOVE_STOP` that puts Gulbenkian first (which key goes before "V"?). Pull again with your cursor.
+9. (Phase 3) In two psql windows, reproduce `test_a_slow_commit_is_never_skipped` by hand: `BEGIN; INSERT INTO trips ...` in one, insert and commit in the other, then `SELECT pg_snapshot_xmin(pg_current_snapshot()), txid, id FROM change_log`.
+10. (Phase 3) Remove `.with_for_update()` from `_lock_live_trip` and run `pytest -k racing`. Then read the `slow_add_stop` fixture and explain why it's needed.

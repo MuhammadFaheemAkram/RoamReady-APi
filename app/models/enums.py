@@ -69,3 +69,18 @@ class Platform(StrEnum):
 
     ANDROID = "ANDROID"
     IOS = "IOS"
+
+
+class ChangeEntity(StrEnum):
+    """What a change_log row is about (Phase 3): the three kinds of personal data that sync."""
+
+    SAVED_PLACE = "SAVED_PLACE"
+    TRIP = "TRIP"
+    STOP = "STOP"
+
+
+class OperationStatus(StrEnum):
+    """The outcome of one pushed operation (Phase 3)."""
+
+    APPLIED = "APPLIED"
+    REJECTED = "REJECTED"

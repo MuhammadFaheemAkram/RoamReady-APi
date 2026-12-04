@@ -6,5 +6,19 @@ from app.services.catalog_service import CatalogService
 from app.services.device_service import DeviceService
 from app.services.geo_service import GeoService
 from app.services.search_service import SearchService
+from app.services.sync_pull import SyncPullService
+from app.services.sync_push import SyncPushService
+from app.services.trip_service import TripService
 
-__all__ = ["AuthService", "CatalogService", "DeviceService", "GeoService", "MeService", "SearchService", "SettingsService"]
+__all__ = [
+    "AuthService",
+    "CatalogService",
+    "DeviceService",
+    "GeoService",
+    "MeService",
+    "SearchService",
+    "SettingsService",
+    "SyncPullService",
+    "SyncPushService",
+    "TripService",
+]

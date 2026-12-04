@@ -33,7 +33,18 @@ from app.core.rate_limit import RateLimiter, geo_limit
 from app.core.security import InvalidTokenError, decode_access_token
 from app.models import User, UserRole
 from app.repositories import UserRepository
-from app.services import AuthService, CatalogService, DeviceService, GeoService, MeService, SearchService, SettingsService
+from app.services import (
+    AuthService,
+    CatalogService,
+    DeviceService,
+    GeoService,
+    MeService,
+    SearchService,
+    SettingsService,
+    SyncPullService,
+    SyncPushService,
+    TripService,
+)
 from app.services.auth_service import refuse_disabled
 
 # "An AsyncSession, created by get_db()".
@@ -135,6 +146,18 @@ async def get_search_service(db: DbSession) -> SearchService:
     return SearchService(db)
 
 
+async def get_trip_service(db: DbSession, user: CurrentUser) -> TripService:
+    return TripService(db, user)
+
+
+async def get_sync_push_service(db: DbSession, user: CurrentUser) -> SyncPushService:
+    return SyncPushService(db, user)
+
+
+async def get_sync_pull_service(db: DbSession, user: CurrentUser) -> SyncPullService:
+    return SyncPullService(db, user)
+
+
 async def geo_rate_limit(request: Request, db: DbSession) -> None:
     """
     Phase 2: nearby, locate and search share one budget per IP address
@@ -154,3 +177,6 @@ DeviceServiceDep = Annotated[DeviceService, Depends(get_device_service)]
 CatalogServiceDep = Annotated[CatalogService, Depends(get_catalog_service)]
 GeoServiceDep = Annotated[GeoService, Depends(get_geo_service)]
 SearchServiceDep = Annotated[SearchService, Depends(get_search_service)]
+TripServiceDep = Annotated[TripService, Depends(get_trip_service)]
+SyncPushServiceDep = Annotated[SyncPushService, Depends(get_sync_push_service)]
+SyncPullServiceDep = Annotated[SyncPullService, Depends(get_sync_pull_service)]

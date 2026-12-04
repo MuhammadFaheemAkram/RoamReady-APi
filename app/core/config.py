@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.2.0"  # the phase: shown in /docs
+    app_version: str = "0.3.0"  # the phase: shown in /docs
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False

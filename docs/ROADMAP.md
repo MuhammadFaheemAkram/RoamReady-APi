@@ -14,12 +14,14 @@
 **Status:**
 - Plan **approved on 2026-12-04** with every recommended decision (the list at the end of this file).
 - **Phase 1 committed** (`1996e01`, 2026-12-04): PostGIS; accounts, devices, settings; the merged catalog (8 cities, 29 places) with per-city versions, ETags and 304s. See [PHASE_1_SUMMARY.md](PHASE_1_SUMMARY.md).
-- **Phase 2 built** (2026-12-04, waiting for review):
-  - city bounds (content, a generated `geography(Polygon)` column, a 3-step migration);
-  - `GET /places/nearby`, `GET /cities/locate`, `GET /search` (trigrams, unaccent, near-me bonus);
-  - measured at 1M places; Hypothesis property tests.
+- **Phase 2 committed** (`01884dc`, 2026-12-04): city bounds; nearby, locate, trigram search with a near-me bonus; measured at 1M places; Hypothesis property tests. See [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md).
+- **Phase 3 built** (2026-12-04, waiting for review):
+  - saved places, trips and stops (snapshots, tombstones, fractional sort keys);
+  - `POST /me/sync/push` (9 idempotent operations, per-operation results, trip locks);
+  - `GET /me/sync/pull` (a change log written by triggers; a `(txid, id)` cursor below `xmin`);
+  - read endpoints; the demo traveller's Lisbon trip.
 
-  159 tests. See [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md).
+  227 tests. See [PHASE_3_SUMMARY.md](PHASE_3_SUMMARY.md).
 
 ---
 

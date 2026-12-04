@@ -8,12 +8,18 @@ Demo data for trying the API and the apps.
        demo@roamready.app  "Demo Traveller"  time zone Asia/Karachi, km
        password: DEMO_USER_PASSWORD from .env
 
-Phase 3 adds the demo traveller's saved places and a Lisbon trip (the apps'
-demo state), once those tables exist.
+  3. (Phase 3) gives them 4 saved places and a trip, "Lisbon weekend":
+     Belém Tower (visited), Time Out Market, Gulbenkian Museum
+
+Step 3 goes through the SAME sync push the apps use, with FIXED ids
+(uuid5 of a name): running the script again replays the same opIds, so
+nothing is created twice, and every row has its change_log entries, so a
+phone's first pull receives it all.
 """
 
 import asyncio
 import sys
+import uuid
 
 from sqlalchemy import select
 
@@ -22,11 +28,46 @@ from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
 from app.domain.content import load_content
 from app.models import User, UserSettings
+from app.schemas.sync import PushRequest
 from app.services.catalog_import import import_content
+from app.services.sync_push import SyncPushService
 
 DEMO_EMAIL = "demo@roamready.app"
 DEMO_NAME = "Demo Traveller"
 DEMO_TIME_ZONE = "Asia/Karachi"
+
+# A namespace for the demo's stable ids: uuid5(namespace, "trip") is the same UUID on every run.
+DEMO_NAMESPACE = uuid.UUID("6b5c7e0a-3f8e-4d6b-9a51-2f0c4b7d1e90")
+
+
+def demo_id(name: str) -> str:
+    return str(uuid.uuid5(DEMO_NAMESPACE, name))
+
+
+def demo_operations() -> list[dict]:
+    trip = demo_id("trip:lisbon-weekend")
+    operations = []
+    for place_id in ("belem-tower", "time-out-market", "gulbenkian", "paris-eiffel"):
+        operations.append({"opId": demo_id(f"save:{place_id}"), "type": "SAVE_PLACE", "placeId": place_id})
+    operations.append(
+        {"opId": demo_id("create-trip"), "type": "CREATE_TRIP", "tripId": trip, "cityId": "lisbon", "title": "Lisbon weekend"}
+    )
+    stops = [("belem-tower", "V"), ("time-out-market", "W"), ("gulbenkian", "X")]
+    for place_id, sort_key in stops:
+        operations.append(
+            {
+                "opId": demo_id(f"add:{place_id}"),
+                "type": "ADD_STOP",
+                "stopId": demo_id(f"stop:{place_id}"),
+                "tripId": trip,
+                "placeId": place_id,
+                "sortKey": sort_key,
+            }
+        )
+    operations.append(
+        {"opId": demo_id("visited:belem"), "type": "SET_STOP_VISITED", "stopId": demo_id("stop:belem-tower"), "visited": True}
+    )
+    return operations
 
 
 async def seed() -> None:
@@ -51,6 +92,18 @@ async def seed() -> None:
             session.add(UserSettings(user_id=user.id, time_zone=DEMO_TIME_ZONE))
             await session.commit()
             print(f"Created {DEMO_EMAIL} (password: DEMO_USER_PASSWORD from .env).")
+
+    async with SessionLocal() as session:
+        user = (await session.scalars(select(User).where(User.email == DEMO_EMAIL))).one()
+        request = PushRequest.model_validate({"operations": demo_operations()})
+        response = await SyncPushService(session, user).push(request.operations)
+        applied = 0
+        for result in response.results:
+            if result.status == "APPLIED":
+                applied = applied + 1
+            else:
+                print(f"  not applied: {result.reason} {result.message}", file=sys.stderr)
+        print(f"Demo data: {applied}/{len(response.results)} operations applied (a re-run replays them: no duplicates).")
     await engine.dispose()
 
 

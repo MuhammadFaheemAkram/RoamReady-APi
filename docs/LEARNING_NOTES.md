@@ -112,3 +112,58 @@ If the real values come from somewhere else (the content files), the backfill mu
 - `public` for the catalog: the same for everyone, so a CDN can share it.
 - `private, max-age=60` for nearby, locate and search: they contain a position, so only the phone keeps them.
 
+---
+
+## Phase 3: Personal Data and Offline Sync
+
+### The phone picks the id
+A trip made offline needs an id before the server knows about it. A random UUID from the phone is final from the start: no "temp id → real id" step.
+
+### Push operations, pull states
+- **Push:** what the user DID ("rename trip X", "tick stop Y"). Each operation touches one field, so two phones' edits both survive.
+- **Pull:** how things ARE now ("trip X is like this", "stop Y is gone"). Applying a state twice is harmless.
+
+### Safe to retry
+- Every operation has an `opId`, claimed with `INSERT ... ON CONFLICT DO NOTHING`.
+- Claimed → apply it; already there → return the stored outcome.
+- A hash of the body catches an opId reused for something else.
+
+### Savepoints
+- `async with db.begin_nested():` = SAVEPOINT. A failure rolls back to the bookmark, not the whole transaction.
+- So operation 3 being refused doesn't undo operations 1 and 2, and the push still commits once.
+
+### Lock the parent
+- Check-then-insert ("fewer than 100 stops? then add") is a race between two requests.
+- `SELECT trip ... FOR UPDATE` makes every change to one trip wait its turn.
+- To TEST a race, force the overlap (an `asyncio.Barrier` at the risky point). Timing alone passed 3 runs in 4 even without the lock.
+
+### Sort keys instead of positions
+- Positions 0, 1, 2 force renumbering on every move.
+- Keys like "V", "W", with "VV" between them, change ONE row per move.
+- Byte order matters: `COLLATE "C"`, because a language collation sorts "a" before "B".
+- Keys grow when squeezed into one gap (100 inserts → 21 characters), so the server rebalances past 24.
+
+### Tombstones, and delete wins
+- Removed rows get `deleted_at`, so other phones can hear "it's gone".
+- An edit to something deleted is refused, and the phone drops it.
+
+### Partial unique index
+`UNIQUE (trip_id, place_id) WHERE deleted_at IS NULL`: once per trip among live stops, while a removed stop can be added again.
+
+### Triggers write the change log
+- `AFTER INSERT/UPDATE ... FOR EACH ROW`, plus `WHEN (OLD.* IS DISTINCT FROM NEW.*)` so a no-change UPDATE logs nothing.
+- Any writer, even hand-written SQL, is logged, in the same transaction.
+
+### Sequence order is not commit order
+- Ids are handed out when a transaction WRITES, but rows appear when it COMMITS.
+- A reader can see id 101 before 100 exists, and a "biggest id I've seen" cursor then skips 100 forever.
+
+### The xmin cursor
+- Store each row's transaction id (`pg_current_xact_id()`).
+- `xmin` of the reader's snapshot = the oldest transaction still running; everything older is final.
+- Serve rows with `txid < xmin`, ordered by `(txid, id)`, and use that pair as the cursor.
+- A long transaction delays pulls, but never loses a change.
+
+### REPEATABLE READ for a multi-query read
+The pull's 5–7 queries all see one moment. `SET TRANSACTION` must be the transaction's first statement, hence the COMMIT before it.
+

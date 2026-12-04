@@ -117,7 +117,7 @@ async def clean_tables():
         await connection.execute(
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters, "
-                "places, cities, catalog_state CASCADE"
+                "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations CASCADE"
             )
         )
 

@@ -1,0 +1,394 @@
+"""
+SyncPushService: POST /me/sync/push, apply what a phone did offline.
+
+    for each operation, IN ORDER:
+        1. claim its opId         (pushed before? -> the stored answer, nothing applied again)
+        2. apply it, in a SAVEPOINT
+             ok        -> APPLIED
+             a rule    -> REJECTED + a reason; the savepoint rolls back ONLY this operation
+        3. store the outcome with the opId
+    COMMIT once, at the end
+
+ONE TRANSACTION FOR THE WHOLE PUSH. Every row it changes becomes visible
+to other phones at the same moment, and every change_log row it writes
+carries the same transaction id, so a pull gets "the trip AND its stops"
+together, never half of a push (app/models/sync.py).
+
+SAVEPOINTS: a rejected operation must not undo the ones before it. A
+SAVEPOINT is a bookmark inside the transaction: ROLLBACK TO SAVEPOINT
+undoes only what happened after it. SQLAlchemy: `async with
+db.begin_nested():` (rolled back automatically when the block raises).
+
+IDEMPOTENCY (safe to retry): the phone sent the push, the tunnel ate the
+answer, the phone sends it again. Each operation's opId is claimed with
+`INSERT ... ON CONFLICT DO NOTHING`:
+  - claimed: apply it;
+  - already there: return the stored outcome; nothing is applied twice.
+Two copies of the SAME push arriving at the same time: the second INSERT
+waits for the first transaction, then sees the conflict (tested).
+
+LOCK THE PARENT. Every operation on a stop first locks its TRIP row
+(SELECT ... FOR UPDATE). So all changes to one trip happen one at a time:
+two phones adding "the 100th stop" can't both get in, and a stop can't be
+added to a trip that is being deleted at that very moment. Different trips
+never wait for each other.
+
+WHAT EACH OPERATION DOES (and when it's "already done", it's APPLIED: the
+traveller wanted that state, and it is that state)
+
+    SAVE_PLACE        copy the catalog place; saved again after an unsave = the same row back
+    UNSAVE_PLACE      tombstone (not saved: nothing to do)
+    CREATE_TRIP       the phone's id; the same trip again (a retry with a new opId) is fine
+    RENAME_TRIP       new title (last push wins)
+    DELETE_TRIP       tombstone; its stops go with it (already deleted: nothing to do)
+    ADD_STOP          copy the place, with the phone's sort key; same city; once per trip
+    MOVE_STOP         new sort key (last push wins)
+    SET_STOP_VISITED  ticked / unticked (last push wins)
+    REMOVE_STOP       tombstone (already removed: nothing to do)
+
+A DELETED TRIP OR STOP REJECTS later edits (TRIP_NOT_FOUND /
+STOP_NOT_FOUND): deleting wins. The phone drops its pending operation, and
+its next pull removes the row.
+"""
+
+import hashlib
+import json
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core import clock
+from app.domain.fractional_index import REBALANCE_LENGTH, keys_for
+from app.models import CatalogStatus, City, OperationStatus, Place, SavedPlace, SyncOperation, Trip, TripStop, User
+from app.schemas.sync import (
+    AddStopOp,
+    CreateTripOp,
+    DeleteTripOp,
+    MoveStopOp,
+    Operation,
+    PushResponse,
+    PushResult,
+    RemoveStopOp,
+    RenameTripOp,
+    SavePlaceOp,
+    SetStopVisitedOp,
+    UnsavePlaceOp,
+)
+from app.services.trip_service import live_stops_in_order
+
+MAX_LIVE_TRIPS = 200
+MAX_STOPS_PER_TRIP = 100
+MAX_SAVED_PLACES = 1_000
+
+
+class Rejected(Exception):
+    """A rule said no to ONE operation. `reason` is the code the app switches on."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+        self.message = message
+
+
+@dataclass
+class CatalogPlace:
+    place: Place
+    city_name: str
+
+
+def payload_hash(operation: Operation) -> str:
+    """SHA-256 of the operation as JSON with sorted keys: the same operation always hashes the same."""
+    data = operation.model_dump(mode="json", by_alias=True)
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class SyncPushService:
+    def __init__(self, db: AsyncSession, user: User):
+        self.db = db
+        self.user = user
+
+    async def push(self, operations: list[Operation]) -> PushResponse:
+        results = []
+        for operation in operations:
+            results.append(await self._run_one(operation))
+        await self.db.commit()
+        return PushResponse(results=results)
+
+    # ------------------------------------------------------------ one operation
+
+    async def _run_one(self, operation: Operation) -> PushResult:
+        hashed = payload_hash(operation)
+        claim = (
+            insert(SyncOperation)
+            .values(
+                user_id=self.user.id,
+                op_id=operation.op_id,
+                type=operation.type,
+                payload_hash=hashed,
+                status=OperationStatus.APPLIED,  # a placeholder until we know
+            )
+            .on_conflict_do_nothing(index_elements=["user_id", "op_id"])
+            .returning(SyncOperation.op_id)
+        )
+        claimed = await self.db.scalar(claim)
+        if claimed is None:
+            return await self._stored_result(operation, hashed)
+
+        status = OperationStatus.APPLIED
+        reason = None
+        message = None
+        try:
+            async with self.db.begin_nested():
+                await self._apply(operation)
+        except Rejected as rejection:
+            status = OperationStatus.REJECTED
+            reason = rejection.reason
+            message = rejection.message
+        except IntegrityError as error:
+            # The safety net under the checks in _apply: a constraint the
+            # checks didn't foresee. Still only THIS operation is refused.
+            status = OperationStatus.REJECTED
+            reason = "CONFLICT"
+            message = f"The database refused this change ({_constraint_name(error)})."
+
+        await self.db.execute(
+            update(SyncOperation)
+            .where(SyncOperation.user_id == self.user.id, SyncOperation.op_id == operation.op_id)
+            .values(status=status, reason=reason, message=message)
+        )
+        return PushResult(op_id=operation.op_id, status=status, reason=reason, message=message)
+
+    async def _stored_result(self, operation: Operation, hashed: str) -> PushResult:
+        stored = await self.db.scalar(
+            select(SyncOperation).where(SyncOperation.user_id == self.user.id, SyncOperation.op_id == operation.op_id)
+        )
+        if stored.payload_hash != hashed:
+            return PushResult(
+                op_id=operation.op_id,
+                status=OperationStatus.REJECTED,
+                reason="OP_ID_REUSED",
+                message="This opId was already used for a different operation. Generate a new UUID per operation.",
+            )
+        return PushResult(op_id=stored.op_id, status=stored.status, reason=stored.reason, message=stored.message)
+
+    async def _apply(self, operation: Operation) -> None:
+        # A plain if/elif chain: easy to read, and each branch is one method.
+        if isinstance(operation, SavePlaceOp):
+            await self._save_place(operation)
+        elif isinstance(operation, UnsavePlaceOp):
+            await self._unsave_place(operation)
+        elif isinstance(operation, CreateTripOp):
+            await self._create_trip(operation)
+        elif isinstance(operation, RenameTripOp):
+            trip = await self._lock_live_trip(operation.trip_id)
+            trip.title = operation.title
+        elif isinstance(operation, DeleteTripOp):
+            await self._delete_trip(operation)
+        elif isinstance(operation, AddStopOp):
+            await self._add_stop(operation)
+        elif isinstance(operation, MoveStopOp):
+            stop = await self._lock_live_stop(operation.stop_id)
+            stop.sort_key = operation.sort_key
+            await self._rebalance_if_needed(stop.trip_id, operation.sort_key)
+        elif isinstance(operation, SetStopVisitedOp):
+            stop = await self._lock_live_stop(operation.stop_id)
+            stop.visited = operation.visited
+        elif isinstance(operation, RemoveStopOp):
+            await self._remove_stop(operation)
+        # Send the UPDATEs now, inside the savepoint, so a constraint error
+        # is caught as THIS operation's failure.
+        await self.db.flush()
+
+    # ------------------------------------------------------------ saved places
+
+    async def _catalog_place(self, place_id: str) -> CatalogPlace:
+        """An ACTIVE place in an ACTIVE city, or PLACE_NOT_FOUND."""
+        row = (
+            await self.db.execute(
+                select(Place, City.name)
+                .join(City, City.id == Place.city_id)
+                .where(
+                    Place.id == place_id,
+                    Place.status == CatalogStatus.ACTIVE,
+                    City.status == CatalogStatus.ACTIVE,
+                )
+            )
+        ).first()
+        if row is None:
+            raise Rejected("PLACE_NOT_FOUND", f"No place {place_id!r} in the catalog (or it was retired).")
+        return CatalogPlace(place=row[0], city_name=row[1])
+
+    async def _save_place(self, operation: SavePlaceOp) -> None:
+        catalog = await self._catalog_place(operation.place_id)
+        saved = await self.db.get(SavedPlace, (self.user.id, operation.place_id), with_for_update=True)
+        if saved is not None and saved.deleted_at is None:
+            return  # already saved: the wanted state
+
+        live_count = await self.db.scalar(
+            select(func.count())
+            .select_from(SavedPlace)
+            .where(SavedPlace.user_id == self.user.id, SavedPlace.deleted_at.is_(None))
+        )
+        if live_count >= MAX_SAVED_PLACES:
+            raise Rejected("TOO_MANY_SAVED_PLACES", f"You can save up to {MAX_SAVED_PLACES} places.")
+
+        if saved is None:
+            saved = SavedPlace(user_id=self.user.id, place_id=operation.place_id)
+            self.db.add(saved)
+        # A fresh snapshot (the catalog may have changed since the last save).
+        _copy_snapshot(saved, catalog.place)
+        saved.city_name = catalog.city_name
+        saved.saved_at = clock.utc_now()
+        saved.deleted_at = None
+
+    async def _unsave_place(self, operation: UnsavePlaceOp) -> None:
+        saved = await self.db.get(SavedPlace, (self.user.id, operation.place_id), with_for_update=True)
+        if saved is None or saved.deleted_at is not None:
+            return  # not saved: the wanted state
+        saved.deleted_at = clock.utc_now()
+
+    # ------------------------------------------------------------------ trips
+
+    async def _create_trip(self, operation: CreateTripOp) -> None:
+        existing = await self.db.get(Trip, operation.trip_id)
+        if existing is not None:
+            same_trip = existing.owner_id == self.user.id and existing.city_id == operation.city_id
+            if same_trip and existing.deleted_at is None:
+                return  # this trip exists already (a retry with a new opId)
+            raise Rejected("TRIP_ID_TAKEN", "That trip id is already used. Generate a new UUID.")
+
+        city = await self.db.scalar(
+            select(City.id).where(City.id == operation.city_id, City.status == CatalogStatus.ACTIVE)
+        )
+        if city is None:
+            raise Rejected("CITY_NOT_FOUND", f"No city {operation.city_id!r} in the catalog.")
+
+        live_trips = await self.db.scalar(
+            select(func.count()).select_from(Trip).where(Trip.owner_id == self.user.id, Trip.deleted_at.is_(None))
+        )
+        if live_trips >= MAX_LIVE_TRIPS:
+            raise Rejected("TOO_MANY_TRIPS", f"You can have up to {MAX_LIVE_TRIPS} trips. Delete an old one first.")
+
+        self.db.add(Trip(id=operation.trip_id, owner_id=self.user.id, city_id=operation.city_id, title=operation.title))
+
+    async def _lock_live_trip(self, trip_id: uuid.UUID) -> Trip:
+        """
+        SELECT ... FOR UPDATE: the trip row stays locked until COMMIT, so
+        every change to this trip (and its stops) happens one at a time.
+        Not yours, unknown or deleted: all TRIP_NOT_FOUND (never reveal
+        that someone else's trip exists).
+        """
+        trip = await self.db.scalar(select(Trip).where(Trip.id == trip_id).with_for_update())
+        if trip is None or trip.owner_id != self.user.id or trip.deleted_at is not None:
+            raise Rejected("TRIP_NOT_FOUND", "No such trip (or it was deleted).")
+        return trip
+
+    async def _delete_trip(self, operation: DeleteTripOp) -> None:
+        trip = await self.db.scalar(select(Trip).where(Trip.id == operation.trip_id).with_for_update())
+        if trip is None or trip.owner_id != self.user.id:
+            raise Rejected("TRIP_NOT_FOUND", "No such trip.")
+        if trip.deleted_at is None:
+            trip.deleted_at = clock.utc_now()
+        # The stops stay as they are: a deleted trip's stops are deleted with
+        # it as far as any reader is concerned (the pull reports them deleted).
+
+    # ------------------------------------------------------------------ stops
+
+    async def _add_stop(self, operation: AddStopOp) -> None:
+        trip = await self._lock_live_trip(operation.trip_id)
+
+        existing = await self.db.get(TripStop, operation.stop_id)
+        if existing is not None:
+            if existing.trip_id == trip.id and existing.place_id == operation.place_id and existing.deleted_at is None:
+                return  # this stop exists already (a retry with a new opId)
+            raise Rejected("STOP_ID_TAKEN", "That stop id is already used. Generate a new UUID.")
+
+        catalog = await self._catalog_place(operation.place_id)
+        if catalog.place.city_id != trip.city_id:
+            raise Rejected(
+                "PLACE_IN_OTHER_CITY", f"{catalog.place.name} is in {catalog.city_name}, not in this trip's city."
+            )
+
+        live_stops = 0
+        for stop in (await self.db.scalars(live_stops_in_order(trip.id))).all():
+            live_stops = live_stops + 1
+            if stop.place_id == operation.place_id:
+                raise Rejected("DUPLICATE_PLACE", f"{catalog.place.name} is already in this trip.")
+        if live_stops >= MAX_STOPS_PER_TRIP:
+            raise Rejected("TRIP_FULL", f"A trip can have up to {MAX_STOPS_PER_TRIP} stops.")
+
+        stop = TripStop(
+            id=operation.stop_id,
+            trip_id=trip.id,
+            sort_key=operation.sort_key,
+            visited=False,
+            added_by_id=self.user.id,
+        )
+        _copy_snapshot(stop, catalog.place)
+        self.db.add(stop)
+        await self.db.flush()
+        await self._rebalance_if_needed(trip.id, operation.sort_key)
+
+    async def _lock_live_stop(self, stop_id: uuid.UUID) -> TripStop:
+        """Find the stop, lock ITS TRIP (the parent), then check both are live and yours."""
+        trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == stop_id))
+        if trip_id is None:
+            raise Rejected("STOP_NOT_FOUND", "No such stop.")
+        try:
+            await self._lock_live_trip(trip_id)
+        except Rejected:
+            raise Rejected("STOP_NOT_FOUND", "No such stop (or its trip was deleted).")
+        stop = await self.db.get(TripStop, stop_id, populate_existing=True)
+        if stop.deleted_at is not None:
+            raise Rejected("STOP_NOT_FOUND", "That stop was removed.")
+        return stop
+
+    async def _remove_stop(self, operation: RemoveStopOp) -> None:
+        trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == operation.stop_id))
+        if trip_id is None:
+            raise Rejected("STOP_NOT_FOUND", "No such stop.")
+        trip = await self.db.scalar(select(Trip).where(Trip.id == trip_id).with_for_update())
+        if trip.owner_id != self.user.id:
+            raise Rejected("STOP_NOT_FOUND", "No such stop.")
+        stop = await self.db.get(TripStop, operation.stop_id, populate_existing=True)
+        if stop.deleted_at is None and trip.deleted_at is None:
+            stop.deleted_at = clock.utc_now()
+        # Already removed, or the whole trip is deleted: the wanted state.
+
+    async def _rebalance_if_needed(self, trip_id: uuid.UUID, new_key: str) -> None:
+        """
+        Keys grow when stops keep landing in the same gap (fractional_index.py).
+        Past REBALANCE_LENGTH, give every live stop a fresh short key, in the
+        current order. Each changed stop gets a change_log row (the trigger),
+        so every phone pulls the new keys. Rare: it takes hundreds of moves
+        into one spot.
+        """
+        if len(new_key) <= REBALANCE_LENGTH:
+            return
+        await self.db.flush()
+        stops = (await self.db.scalars(live_stops_in_order(trip_id))).all()
+        fresh_keys = keys_for(len(stops))
+        for index in range(len(stops)):
+            stops[index].sort_key = fresh_keys[index]
+
+
+def _copy_snapshot(target: SavedPlace | TripStop, place: Place) -> None:
+    target.place_id = place.id
+    target.city_id = place.city_id
+    target.name = place.name
+    target.description = place.description
+    target.category = place.category
+    target.image_url = place.image_url
+    target.rating = place.rating
+    target.latitude = place.latitude
+    target.longitude = place.longitude
+
+
+def _constraint_name(error: IntegrityError) -> str:
+    cause = getattr(error.orig, "__cause__", None)
+    return getattr(cause, "constraint_name", None) or "a constraint"
