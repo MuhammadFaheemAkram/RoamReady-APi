@@ -145,3 +145,53 @@ class AuditAction(StrEnum):
     PLACE_UPDATED = "PLACE_UPDATED"
     PLACE_RETIRED = "PLACE_RETIRED"
     PLACE_RESTORED = "PLACE_RESTORED"
+
+
+class PlaceSource(StrEnum):
+    """
+    Where a place's data came from (Phase 7).
+      MANUAL  written by the team (the content files, the admin API)
+      OSM     imported from OpenStreetMap. Its licence (ODbL) asks for
+              credit, so the API sends `attribution` with these places
+              and the apps show it.
+    """
+
+    MANUAL = "MANUAL"
+    OSM = "OSM"
+
+
+class ImportStatus(StrEnum):
+    """
+    One OpenStreetMap import run of one city (Phase 7, app/services/ingestion.py).
+      QUEUED     asked for, waiting for the worker
+      RUNNING    a worker holds its LEASE (heartbeat_at): fetching, then staging
+      SUCCEEDED  every candidate staged and checked for duplicates
+      FAILED     OpenStreetMap kept failing (after the retries); `error` says why
+    A RUNNING run whose worker died keeps its status: once its lease is
+    stale, the next attempt takes it over and finishes it.
+    """
+
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+
+
+class CandidateStatus(StrEnum):
+    """
+    A place found in OpenStreetMap, waiting for an editor (Phase 7).
+      NEW        nothing like it in the catalog
+      DUPLICATE  a catalog place with a similar name within 150 m (matched_place_id)
+      APPROVED   an editor made it a catalog place (matched_place_id = the new place)
+      REJECTED   an editor said no: later imports leave it rejected
+      MERGED     an editor said "this is that existing place": the place is
+                 now linked to the OpenStreetMap element (places.osm_ref)
+    Only NEW and DUPLICATE are open; the other three are decisions, and an
+    import never changes a decision.
+    """
+
+    NEW = "NEW"
+    DUPLICATE = "DUPLICATE"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+    MERGED = "MERGED"

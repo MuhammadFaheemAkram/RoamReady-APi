@@ -67,7 +67,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.domain.content import CityContent, Content
-from app.models import CatalogState, CatalogStatus, City, Place
+from app.models import CatalogState, CatalogStatus, City, Place, PlaceSource
 
 logger = logging.getLogger(__name__)
 
@@ -128,6 +128,9 @@ def _place_rows(city: CityContent) -> list[dict]:
                 "latitude": place.latitude,
                 "longitude": place.longitude,
                 "status": CatalogStatus.ACTIVE,
+                # Phase 7: no `source` in the file means a team place.
+                "source": place.source or PlaceSource.MANUAL,
+                "osm_ref": place.osm_ref,
             }
         )
     return rows

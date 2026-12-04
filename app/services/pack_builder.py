@@ -186,9 +186,16 @@ def latest_packs_statement():
     The newest pack of each city: DISTINCT ON (city_id), a PostgreSQL
     extension that keeps the FIRST row of each city in the ORDER BY.
     One query for the whole manifest.
+
+    Only packs in THIS server's PACK_FORMAT (Phase 7 fix). During a deploy,
+    an old worker still running the previous code can build a pack in the
+    OLD format, newer by built_at; without this filter the manifest would
+    hand phones a layout they no longer expect. The old-format rows aren't
+    "newest" any more, so collect_old_packs removes them after keep_days.
     """
     return (
         select(CityPack)
+        .where(CityPack.format == PACK_FORMAT)
         .ext(distinct_on(CityPack.city_id))
         .order_by(CityPack.city_id, CityPack.version.desc(), CityPack.built_at.desc())
     )

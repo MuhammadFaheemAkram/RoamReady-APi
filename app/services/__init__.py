@@ -3,6 +3,7 @@
 from app.services.account_service import MeService, SettingsService
 from app.services.auth_service import AuthService
 from app.services.catalog_admin import CatalogAdminService
+from app.services.moderation import ModerationService
 from app.services.catalog_service import CatalogService
 from app.services.device_service import DeviceService
 from app.services.geo_service import GeoService
@@ -17,6 +18,7 @@ from app.services.trip_service import TripService
 __all__ = [
     "AuthService",
     "CatalogAdminService",
+    "ModerationService",
     "CatalogService",
     "DeviceService",
     "GeoService",

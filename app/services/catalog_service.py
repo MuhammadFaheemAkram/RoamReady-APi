@@ -28,7 +28,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import NotFoundError
-from app.models import CatalogState, CatalogStatus, City, Place, PlaceCategory
+from app.domain.osm import OSM_ATTRIBUTION
+from app.models import CatalogState, CatalogStatus, City, Place, PlaceCategory, PlaceSource
 from app.schemas import CityResponse, PlaceResponse
 
 CITY_NOT_FOUND = "City not found."
@@ -71,6 +72,7 @@ def to_place_response(place: Place) -> PlaceResponse:
         rating=place.rating,
         latitude=place.latitude,
         longitude=place.longitude,
+        attribution=OSM_ATTRIBUTION if place.source == PlaceSource.OSM else None,
         updated_at=place.updated_at,
     )
 

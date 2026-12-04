@@ -1,0 +1,229 @@
+{
+ "version": 0.6,
+ "generator": "Overpass API 0.7.62.11 87bfad18",
+ "osm3s": {
+  "timestamp_osm_base": "2026-12-04T12:35:46Z",
+  "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+ },
+ "elements": [
+  {
+   "type": "node",
+   "id": 398922337,
+   "lat": 38.6974795,
+   "lon": -9.2033202,
+   "tags": {
+    "addr:housenumber": "84-92",
+    "addr:street": "Rua de Belém",
+    "name": "Pastéis de Belém",
+    "opening_hours": "Mo-Su 08:00-21:00",
+    "shop": "pastry",
+    "tourism": "attraction",
+    "website": "https://pasteisdebelem.pt",
+    "wikidata": "Q3091352"
+   }
+  },
+  {
+   "type": "way",
+   "id": 24341353,
+   "center": {
+    "lat": 38.6916021,
+    "lon": -9.2159192
+   },
+   "tags": {
+    "addr:street": "Avenida de Brasília",
+    "historic": "yes",
+    "int_name": "Tower of Belém",
+    "name": "Torre de Belém",
+    "name:en": "Tower of Belém",
+    "opening_hours": "Oct-Apr: Tu-Su 10:00-17:30; May-Sep: Tu-Su 10:00-18:30",
+    "tourism": "attraction",
+    "wikidata": "Q215003",
+    "wikipedia": "pt:Torre de Belém"
+   }
+  },
+  {
+   "type": "way",
+   "id": 39729235,
+   "center": {
+    "lat": 38.7070611,
+    "lon": -9.1456932
+   },
+   "tags": {
+    "addr:housenumber": "49",
+    "addr:street": "Avenida 24 de Julho",
+    "amenity": "marketplace",
+    "name": "Mercado da Ribeira",
+    "opening_hours": "Mo-We 10:00-00:00; Th-Sa 10:00-02:00; Su 10:00-24:00",
+    "wikidata": "Q1517035",
+    "wikipedia": "pt:Mercado da Ribeira"
+   }
+  },
+  {
+   "type": "way",
+   "id": 175173974,
+   "center": {
+    "lat": 38.7368305,
+    "lon": -9.1541314
+   },
+   "tags": {
+    "addr:street": "Avenida de Berna",
+    "leisure": "park",
+    "name": "Jardim Gulbenkian",
+    "wikidata": "Q10306238",
+    "wikipedia": "en:Gulbenkian Park"
+   }
+  },
+  {
+   "type": "way",
+   "id": 188143627,
+   "center": {
+    "lat": 38.7359407,
+    "lon": -9.1536701
+   },
+   "tags": {
+    "addr:housenumber": "8A",
+    "addr:street": "Rua Doutor Nicolau de Bettencourt",
+    "name": "Museu Calouste Gulbenkian - Centro de Arte Moderna",
+    "opening_hours": "Su-Mo, We-Fr 10:00-18:00; Sa 10:00-21:00",
+    "tourism": "museum",
+    "wikidata": "Q1054339",
+    "wikipedia": "en:Centro de Arte Moderna Gulbenkian"
+   }
+  },
+  {
+   "type": "way",
+   "id": 494432857,
+   "center": {
+    "lat": 38.7037121,
+    "lon": -9.1866935
+   },
+   "tags": {
+    "addr:housenumber": "54",
+    "addr:street": "Rua Jau",
+    "castle_type": "palace",
+    "historic": "castle",
+    "name": "Palácio Vale-Flor",
+    "tourism": "hotel",
+    "wikidata": "Q10343981",
+    "wikipedia": "en:Pestana Palace"
+   }
+  },
+  {
+   "type": "node",
+   "id": 1204384734,
+   "lat": 38.6956474,
+   "lon": -9.20931,
+   "tags": {
+    "addr:street": "Praça do Império",
+    "name": "Museu de Arte Contemporânea MAC/CCB",
+    "opening_hours": "Mo-Su 10:00-19:00",
+    "tourism": "museum",
+    "website": "https://www.ccb.pt/macccb/",
+    "wikidata": "Q2191491",
+    "wikipedia": "pt:Museu de Arte Contemporânea do Centro Cultural de Belém"
+   }
+  },
+  {
+   "type": "way",
+   "id": 96192097,
+   "center": {
+    "lat": 38.7173987,
+    "lon": -9.1423644
+   },
+   "tags": {
+    "castle_type": "stately",
+    "historic": "castle",
+    "name": "Palacete Nunes Correia",
+    "wikidata": "Q135529162"
+   }
+  },
+  {
+   "type": "way",
+   "id": 19647687,
+   "center": {
+    "lat": 38.6962836,
+    "lon": -9.2031942
+   },
+   "tags": {
+    "addr:street": "Rua Vieira Portuense",
+    "leisure": "park",
+    "name": "Jardim Vasco da Gama",
+    "name:en": "Vasco da Gama Garden",
+    "website": "https://informacoeseservicos.lisboa.pt/contactos/diretorio-da-cidade/jardim-vasco-da-gama",
+    "wikidata": "Q10306190",
+    "wikipedia": "pt:Jardim Vasco da Gama"
+   }
+  },
+  {
+   "type": "node",
+   "id": 1295108618,
+   "lat": 38.7459555,
+   "lon": -9.138526,
+   "tags": {
+    "amenity": "theatre",
+    "name": "Teatro Maria Matos",
+    "wikidata": "Q1164440",
+    "wikipedia": "en:Teatro Maria Matos"
+   }
+  },
+  {
+   "type": "node",
+   "id": 419313189,
+   "lat": 38.7154576,
+   "lon": -9.1440371,
+   "tags": {
+    "addr:street": "Rua de São Pedro de Alcântara",
+    "name": "Miradouro de São Pedro de Alcântara",
+    "tourism": "viewpoint",
+    "wikidata": "Q6672039",
+    "wikipedia": "pt:Jardim de São Pedro de Alcântara"
+   }
+  },
+  {
+   "type": "way",
+   "id": 42645796,
+   "center": {
+    "lat": 38.7547584,
+    "lon": -9.1886676
+   },
+   "tags": {
+    "addr:street": "Avenida Lusíada",
+    "name": "Centro Comercial Colombo",
+    "opening_hours": "Mo-Su 09:00-24:00",
+    "shop": "mall",
+    "website": "https://www.colombo.pt/",
+    "wikidata": "Q1054260",
+    "wikipedia": "en:Colombo Centre"
+   }
+  },
+  {
+   "type": "node",
+   "id": 2441537828,
+   "lat": 38.7435156,
+   "lon": -9.0988122,
+   "tags": {
+    "historic": "memorial",
+    "name": "Lisboa - Aos Construtores da Cidade",
+    "tourism": "artwork",
+    "website": "http://www.cm-lisboa.pt/equipamentos/equipamento/info/lisboa-aos-construtores-da-cidade",
+    "wikidata": "Q134714221"
+   }
+  },
+  {
+   "type": "way",
+   "id": 96322600,
+   "center": {
+    "lat": 38.7072446,
+    "lon": -9.1423863
+   },
+   "tags": {
+    "addr:street": "Largo do Corpo Santo",
+    "amenity": "place_of_worship",
+    "historic": "monastery",
+    "name": "Igreja do Corpo Santo",
+    "website": "http://dominicanos.pmeevolution.com/index.asp?art=9619",
+    "wikidata": "Q1305102"
+   }
+  }
+ ]
+}

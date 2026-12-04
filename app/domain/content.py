@@ -50,7 +50,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from pydantic.alias_generators import to_camel
 
 from app.domain.geo import haversine_m
-from app.models.enums import PlaceCategory
+from app.models.enums import PlaceCategory, PlaceSource
 
 # A slug: lower-case letters and digits, words joined by single hyphens.
 # "cape-town", "paris-eiffel" yes; "Cape_Town", "a--b", "-a" no.
@@ -71,6 +71,10 @@ KNOWN_TIME_ZONES = available_timezones()
 
 # Words used in API paths next to ids (Phase 2): GET /cities/locate, GET /places/nearby.
 RESERVED_IDS = {"locate", "nearby", "search"}
+
+# Phase 7: an OpenStreetMap element: "node/398922337", "way/24341353".
+OSM_REF_PATTERN = r"^(node|way|relation)/[0-9]+$"
+OsmRef = Annotated[str, StringConstraints(pattern=OSM_REF_PATTERN, max_length=40)]
 
 
 class ContentError(Exception):
@@ -96,6 +100,13 @@ class PlaceContent(ContentModel):
     rating: float = Field(ge=0, le=5)
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    # Phase 7, both optional: a place imported from OpenStreetMap and then
+    # copied into its city's file keeps where it came from:
+    #     source: OSM
+    #     osmRef: way/24341353
+    # Leaving them out means a team place (MANUAL) with no OSM link.
+    source: PlaceSource | None = None
+    osm_ref: OsmRef | None = None
 
 
 class BoundsContent(ContentModel):
@@ -146,8 +157,13 @@ class CityContent(ContentModel):
         the checked values as JSON with sorted keys, and the places sorted by
         id. So re-indenting the YAML, adding a comment or reordering places
         is "no change", while a fixed typo or a moved pin is a change.
+
+        exclude_none (Phase 7): optional fields that aren't set are left
+        out, so adding an optional field to the format doesn't change the
+        hash of every existing city (which would make the next import
+        bump every city's version, and every phone download every pack).
         """
-        data = self.model_dump(mode="json")
+        data = self.model_dump(mode="json", exclude_none=True)
         data["places"] = sorted(data["places"], key=lambda place: place["id"])
         canonical = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
@@ -295,6 +311,21 @@ def load_content(content_dir: Path) -> Content:
                 problems.append(f"place id {place.id!r} is used in both {seen_places[place.id]}.yaml and {city.id}.yaml")
             else:
                 seen_places[place.id] = city.id
+
+    # Phase 7: one OpenStreetMap element is ONE place (a unique index in the
+    # database). And `source: OSM` without the element it came from is a
+    # place whose credit we couldn't trace.
+    seen_refs: dict[str, str] = {}
+    for city in cities:
+        for place in city.places:
+            if place.source == PlaceSource.OSM and place.osm_ref is None:
+                problems.append(f"{city.id}.yaml: place {place.id!r} has source OSM but no osmRef")
+            if place.osm_ref is None:
+                continue
+            if place.osm_ref in seen_refs:
+                problems.append(f"osmRef {place.osm_ref!r} is used by both {seen_refs[place.osm_ref]!r} and {place.id!r}")
+            else:
+                seen_refs[place.osm_ref] = place.id
 
     if problems:
         raise ContentError(problems)

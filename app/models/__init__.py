@@ -10,15 +10,19 @@ from app.models.device import Device
 from app.models.enums import (
     ActivityKind,
     AuditAction,
+    CandidateStatus,
     CatalogStatus,
     ChangeEntity,
     DistanceUnit,
+    ImportStatus,
     OperationStatus,
     PlaceCategory,
+    PlaceSource,
     Platform,
     TripRole,
     UserRole,
 )
+from app.models.ingestion import ImportRun, PlaceCandidate
 from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
 from app.models.sharing import TripActivity, TripInvite, TripMember
@@ -31,6 +35,7 @@ __all__ = [
     "ActivityKind",
     "AuditAction",
     "Base",
+    "CandidateStatus",
     "CatalogAudit",
     "CatalogState",
     "CatalogStatus",
@@ -40,9 +45,13 @@ __all__ = [
     "CityPack",
     "Device",
     "DistanceUnit",
+    "ImportRun",
+    "ImportStatus",
     "OperationStatus",
     "Place",
+    "PlaceCandidate",
     "PlaceCategory",
+    "PlaceSource",
     "Platform",
     "RateLimitCounter",
     "RefreshToken",

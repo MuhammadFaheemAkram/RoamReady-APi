@@ -32,7 +32,7 @@
   - Hypothesis properties for the algorithms, with a brute-force check on small trips.
 
   362 tests. See [PHASE_5_SUMMARY.md](PHASE_5_SUMMARY.md).
-- **Phase 6 built, awaiting review** (2026-12-04):
+- **Phase 6 committed** (`9892ae6`, 2026-12-04):
   - offline city packs: canonical JSON → SHA-256 → reproducible gzip → `var/packs/<city>.<hash16>.json.gz`, built only when the city's content version (or the pack format) is new; no lock needed;
   - `/packs/manifest` (content ETag, 304, `max-age=60`), `/packs/{cityId}` (302) and immutable pack files;
   - the admin catalog for EDITOR/ADMIN: `If-Match` (428/412), the content files' rules, version bumps, an audit log, a pack build queued after each commit;
@@ -41,6 +41,17 @@
   - measured (`scripts/measure_packs.py`): packs are 43 % of the JSON; a repeat "Sync all" goes from 9 requests to 1 (304); one changed city: 2 requests.
 
   396 tests. See [PHASE_6_SUMMARY.md](PHASE_6_SUMMARY.md).
+- **Phase 7 built, awaiting review** (2026-12-04):
+  - OpenStreetMap places through the Overpass API, behind a `PlaceSource` interface (a fake for tests and offline work);
+  - a resilient client: timeouts, backoff with full jitter, `Retry-After`, a circuit breaker, one request at a time;
+  - import runs as arq jobs (a lease, a fencing token, batches of 50 committed and upserted), a weekly cron and a resume cron;
+  - duplicates in one SQL query (same OSM element, or trigram similarity ≥ 0.5 within 150 m); approve / reject / merge for editors, through the admin catalog's write path;
+  - ODbL attribution on OSM places (API + packs, pack format 2); the manifest lists only the current pack format (a rolling-deploy bug found in the live check);
+  - sabotage tests on a recorded real answer: a 429 storm, timeouts, nonsense, a crash mid-run; no network in tests (respx);
+  - the Phase 5 optimizer: exact up to 8 stops, Or-opt above (a Hypothesis counterexample showed 2-opt alone could be 14 % off).
+  - live: Lisbon in ~40 s and 1 request: 547 fetched, 150 staged, 3 duplicates found (all correct).
+
+  474 tests. See [PHASE_7_SUMMARY.md](PHASE_7_SUMMARY.md).
 
 ---
 

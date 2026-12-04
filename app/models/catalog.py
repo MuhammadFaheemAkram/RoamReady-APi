@@ -30,7 +30,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
-from app.models.enums import CatalogStatus, PlaceCategory
+from app.models.enums import CatalogStatus, PlaceCategory, PlaceSource
 from app.models.geo import BOX_FROM_BOUNDS, POINT_FROM_LAT_LNG, Geography
 
 # ---------------------------------------------------------------------------
@@ -144,6 +144,10 @@ class Place(TimestampMixin, Base):
         # PostgreSQL finds names sharing many trigrams with the query
         # without reading every row (measured in PHASE_2_SUMMARY).
         Index("ix_places_name_trgm", text("roam_fold(name) gin_trgm_ops"), postgresql_using="gin"),
+        # Phase 7: one OpenStreetMap element is at most ONE catalog place.
+        # Partial: most places have no osm_ref (NULL), and NULLs never clash anyway.
+        Index("uq_places_osm_ref", "osm_ref", unique=True, postgresql_where=text("osm_ref IS NOT NULL")),
+        CheckConstraint(r"osm_ref ~ '^(node|way|relation)/[0-9]+$'", name="osm_ref_format"),
     )
 
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
@@ -165,6 +169,14 @@ class Place(TimestampMixin, Base):
     status: Mapped[CatalogStatus] = mapped_column(
         Enum(CatalogStatus, name="catalog_status"), default=CatalogStatus.ACTIVE, server_default=CatalogStatus.ACTIVE.value
     )
+    # Phase 7: where the data came from, and the OpenStreetMap element it
+    # is linked to ("way/24341353"), if any. An approved import is OSM with
+    # a ref; a team place an editor MERGED with an OSM element keeps MANUAL
+    # (its data is still ours) but gets the ref, so later imports know it.
+    source: Mapped[PlaceSource] = mapped_column(
+        Enum(PlaceSource, name="place_source"), default=PlaceSource.MANUAL, server_default=PlaceSource.MANUAL.value
+    )
+    osm_ref: Mapped[str | None] = mapped_column(String(40))
 
     def __repr__(self) -> str:
         return f"<Place {self.id} ({self.city_id})>"

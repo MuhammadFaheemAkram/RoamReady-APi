@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.6.0"  # the phase: shown in /docs
+    app_version: str = "0.7.0"  # the phase: shown in /docs
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False
@@ -107,6 +107,27 @@ class Settings(BaseSettings):
     # Old packs stay downloadable this long after a newer one replaces them:
     # a phone that read the previous manifest can still finish its download.
     pack_keep_days: int = Field(default=7, ge=1)
+
+    # --- Phase 7: places from OpenStreetMap -------------------------------------
+    # "overpass" calls the real Overpass API (from the worker); "fake" finds
+    # nothing (offline development). Tests always inject their own source.
+    osm_provider: str = Field(default="overpass", pattern="^(overpass|fake)$")
+    overpass_url: str = "https://overpass-api.de/api/interpreter"
+    # Generic on purpose: no name, e-mail or machine details go to a third party.
+    http_user_agent: str = "RoamReady/0.7 (travel guide learning project)"
+    # The query: at most this many elements, and Overpass's own time limit.
+    osm_query_limit: int = Field(default=1000, ge=1, le=5000)
+    osm_query_timeout_seconds: int = Field(default=90, ge=10, le=600)
+    # Candidates kept per run: the most notable ones (app/domain/osm.py).
+    osm_max_candidates: int = Field(default=150, ge=1, le=1000)
+    # Politeness and the circuit breaker (app/core/resilient_http.py).
+    osm_min_interval_seconds: float = Field(default=1.0, ge=0)
+    osm_circuit_failures: int = Field(default=5, ge=1)
+    osm_circuit_cooldown_seconds: float = Field(default=300.0, ge=1)
+    # "A duplicate": pg_trgm similarity of the names >= this, within osm duplicate radius (150 m).
+    osm_duplicate_similarity: float = Field(default=0.5, gt=0, le=1)
+    # A RUNNING run whose heartbeat is older than this belongs to a dead worker.
+    import_lease_seconds: int = Field(default=600, ge=30)
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

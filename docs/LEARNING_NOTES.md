@@ -321,3 +321,69 @@ The admin API validates an edit with the SAME rules as the content files (`valid
 - vs the apps today (everything again, every time): 13.3 KB → 0 bytes on a repeat sync.
 - vs gzipped JSON + the ETags we already had: the bytes are close at 8 cities. The real wins are requests (9 → 1), one consistent file per city to store offline, and URLs a CDN can cache forever.
 - Say which baseline you're comparing with.
+
+## Phase 7: Importing Places from OpenStreetMap
+
+### An interface in front of a third party
+- `PlaceSource` is a `typing.Protocol`: anything with `async fetch(area) -> FetchResult` will do. `OverpassSource` calls the real API; `FakePlaceSource` answers from a dict.
+- Kotlin: an interface with a Retrofit implementation and a fake for tests, injected by Hilt. Here the worker's `ctx` is the injection point.
+- The rest of the code (parsing, staging, moderation) never knows where places came from.
+
+### What makes an HTTP client resilient
+- **Timeouts** on every call: connect 10 s, read = the query's own timeout + 30 s. A missing timeout is a worker stuck forever.
+- **Retries** only for what can pass: 429, 500, 502, 503, 504, timeouts, dropped connections. A 400 is OUR mistake: retrying can't help.
+- **Exponential backoff with full jitter:** wait `uniform(0, min(60, 2 × 2^(n-1)))`. Without jitter, every client that failed at the same moment retries at the same moment, again and again (a "thundering herd").
+- **`Retry-After`** (seconds or an HTTP date) is a floor: never sooner than the server asked. Over 2 minutes: give up with `RetryLaterError` instead of blocking a worker.
+- **Inject the clock, sleep and randomness:** the tests run a 429 storm in milliseconds and check every wait exactly. Kotlin: `TestDispatcher` + virtual time.
+
+### The circuit breaker
+- CLOSED: calls go through; consecutive failures are counted. 5 → OPEN.
+- OPEN: calls fail at once (`CircuitOpenError`), no request at all, for 5 minutes.
+- HALF_OPEN: ONE trial call. Success → CLOSED; failure → OPEN again.
+- Why: retries help a blip; when the service is really down, they multiply the load on it and tie up every worker. The breaker fails fast and gives it room to recover.
+- Per worker process (an object in memory), shared by all its jobs, with a lock: one request at a time, at least 1 s apart. Politeness to a free service is a requirement.
+
+### Never hold a transaction across a network call
+Claim the run (commit), fetch with no transaction open, then stage. A 45-second HTTP call inside a transaction holds a pooled connection and its locks for 45 s: with a pool of 10, ten slow imports stop the whole API.
+
+### Leases and fencing tokens
+- A run in RUNNING has a lease: `heartbeat_at`, renewed after every batch. Stale for 10 minutes → another worker may claim it (`UPDATE ... WHERE status = 'QUEUED' OR (status = 'RUNNING' AND heartbeat_at < now - 10 min) RETURNING`: atomic, so only one claim wins).
+- The lease alone isn't enough: a worker paused for 11 minutes (a GC pause, a laptop lid) wakes up still believing it owns the run. `attempts` is a **fencing token**: each claim increments it, and every heartbeat and the final write say `WHERE attempts = <mine>`. The old worker's next write matches nothing, and it stops.
+- The same idea as a version column for optimistic locking, applied to "who owns this job".
+
+### Resumable work: batches + upserts
+- Stage 50 candidates, renew the heartbeat, COMMIT. A crash loses at most one batch.
+- `INSERT ... ON CONFLICT (osm_ref) DO UPDATE ... WHERE status IN ('NEW', 'DUPLICATE')`: running again updates what's there, never duplicates, and never touches a decided candidate.
+- "Exactly once" is really "at least once + idempotent". The test kills a run after its first batch and checks that the resume ends with the same 13 candidates.
+
+### Uniqueness the database enforces
+- One open run per city: a PARTIAL unique index `(city_id) WHERE status IN ('QUEUED', 'RUNNING')`. Two simultaneous requests: one INSERT wins, the other gets an IntegrityError → 409.
+- One place per OSM element: a partial unique index on `places.osm_ref WHERE osm_ref IS NOT NULL`.
+- Check-then-insert in Python has a race; the index doesn't.
+
+### Duplicates in one query: LATERAL
+- For each new candidate, find the best catalog match: the same `osm_ref`, OR `GREATEST(similarity(fold(place), fold(name)), ... name:en ..., ... int_name ...) >= 0.5` AND `ST_DWithin(place, candidate, 150)`.
+- `LEFT JOIN LATERAL (... ORDER BY ... LIMIT 1)` is "for each row, a correlated subquery that may return a row": like `candidates.map { c -> places.filter { ... }.maxBy { ... } }`, but in the database, on indexes.
+- Both conditions: a name alone matches "Museu do Fado" in two cities; a distance alone matches every café beside a monument.
+- Retired places count too: an import shouldn't bring back a place we removed on purpose.
+
+### Staging and moderation
+- Third-party data is a LEAD, not content: OSM has no descriptions, photos or ratings, and its tags are uneven. Candidates wait for an editor.
+- Approve = the admin catalog's `create_place` with a `before_commit` hook that marks the candidate APPROVED in the same transaction. One write path: the same content rules, version bump, audit row and pack build as a hand edit.
+- Merge links the element to an existing place and keeps our data. Reject keeps the row, so next week's import doesn't ask again.
+- Lock order, always the same (the catalog advisory lock → the candidate → the city → the place): two moderators can't deadlock.
+
+### Licences are requirements
+OpenStreetMap data is under the ODbL: show "© OpenStreetMap contributors" wherever it's used. So `attribution` is a field on each place, in the API AND in the offline packs (a phone with no signal still shows it). Our hand-written places have none.
+
+### Rolling deploys: old code is still running
+- The live check found a real bug: an old worker (still on Phase 6 code) built format-1 packs after the new format was out, and the manifest served whichever pack was newest.
+- Fix: the manifest only lists packs of the CURRENT format. Rule: during a deploy, new readers must survive data written by old writers.
+
+### Testing a heuristic honestly
+- A Hypothesis property said "2-opt is within 10 % of optimal". Hypothesis found a 14 % counterexample, then (after adding Or-opt) an 11 % one.
+- Don't loosen the bound until it passes. Instead: be EXACT where it matters (≤ 8 stops, a normal day, ~1.5 ms) and test that with equality; above that, measure the heuristic statistically on a fixed seed (≥ 380 of 400 exact, worst < 10 %) and say so in the docs.
+
+### Tests that never touch the network
+- `respx` mocks httpx at the transport level: the real client code runs, the network doesn't.
+- A REAL recorded Overpass answer (trimmed to 14 elements) in `tests/fixtures/`: the tests meet the real API's quirks (ways with a `center`, `name:en`, a hotel tagged as a castle) without calling it.

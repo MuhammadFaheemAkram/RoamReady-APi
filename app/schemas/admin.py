@@ -26,7 +26,7 @@ from typing import Annotated, Literal
 from pydantic import ConfigDict, Field, StringConstraints, field_validator
 
 from app.domain.content import Description, HttpsUrl, Name, PlaceSlug, Tip
-from app.models.enums import AuditAction, CatalogStatus, PlaceCategory
+from app.models.enums import AuditAction, CatalogStatus, PlaceCategory, PlaceSource
 from app.schemas.common import CamelModel, UtcDateTime
 
 CityName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
@@ -100,6 +100,8 @@ class PlaceAdmin(CamelModel):
     latitude: float
     longitude: float
     status: CatalogStatus
+    source: PlaceSource  # Phase 7
+    osm_ref: str | None = Field(default=None, examples=["way/24341353"])  # Phase 7: the linked OSM element
     updated_at: UtcDateTime
 
 

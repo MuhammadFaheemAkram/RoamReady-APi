@@ -50,4 +50,7 @@ class PlaceResponse(CamelModel):
     rating: float = Field(examples=[4.6], description="0.0 to 5.0")
     latitude: float = Field(examples=[38.6916])
     longitude: float = Field(examples=[-9.2160])
+    # Phase 7: places imported from OpenStreetMap must credit it (ODbL).
+    # The apps show this line under the place; null for the team's own places.
+    attribution: str | None = Field(default=None, examples=["© OpenStreetMap contributors"])
     updated_at: UtcDateTime

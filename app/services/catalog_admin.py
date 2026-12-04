@@ -37,6 +37,8 @@ so), instead of quietly undoing the fix on the next deploy.
 `import_content --force` gives control back to the file.
 """
 
+from collections.abc import Callable
+
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,7 +52,7 @@ from app.core.exceptions import (
 )
 from app.domain.content import validate_city
 from app.domain.packs import canonical_json, sha256_hex
-from app.models import AuditAction, CatalogAudit, CatalogState, CatalogStatus, City, CityPack, Place, User
+from app.models import AuditAction, CatalogAudit, CatalogState, CatalogStatus, City, CityPack, Place, PlaceSource, User
 from app.schemas.admin import (
     AuditActor,
     AuditEntry,
@@ -84,7 +86,20 @@ CITY_FIELDS = (
     "bounds_north",
     "bounds_east",
 )
-PLACE_FIELDS = ("name", "description", "category", "image_url", "rating", "latitude", "longitude", "status")
+# Phase 7: source and osm_ref too. An editor can't PATCH them (they come
+# from an approval or a merge), but they belong in the ETag and the audit.
+PLACE_FIELDS = (
+    "name",
+    "description",
+    "category",
+    "image_url",
+    "rating",
+    "latitude",
+    "longitude",
+    "status",
+    "source",
+    "osm_ref",
+)
 
 
 class ContentRulesError(BusinessRuleError):
@@ -174,6 +189,8 @@ def to_place_admin(place: Place) -> PlaceAdmin:
         latitude=place.latitude,
         longitude=place.longitude,
         status=place.status,
+        source=place.source,
+        osm_ref=place.osm_ref,
         updated_at=place.updated_at,
     )
 
@@ -298,18 +315,23 @@ class CatalogAdminService:
         ).all()
         place_data = []
         for place in places:
-            place_data.append(
-                {
-                    "id": place.id,
-                    "name": place.name,
-                    "description": place.description,
-                    "category": place.category,
-                    "image_url": place.image_url,
-                    "rating": place.rating,
-                    "latitude": place.latitude,
-                    "longitude": place.longitude,
-                }
-            )
+            record = {
+                "id": place.id,
+                "name": place.name,
+                "description": place.description,
+                "category": place.category,
+                "image_url": place.image_url,
+                "rating": place.rating,
+                "latitude": place.latitude,
+                "longitude": place.longitude,
+            }
+            # Phase 7: written the way a content file would (left out when
+            # not set), so the hash equals the file's once it's copied there.
+            if place.source == PlaceSource.OSM:
+                record["source"] = place.source
+            if place.osm_ref is not None:
+                record["osm_ref"] = place.osm_ref
+            place_data.append(record)
         data = {
             "id": city.id,
             "name": city.name,
@@ -334,8 +356,19 @@ class CatalogAdminService:
             raise ContentRulesError("This change breaks the catalog's content rules.", errors=errors)
         return content.content_hash()
 
-    async def _save(self, city: City, action: AuditAction, place_id: str | None, changes: dict) -> None:
-        """Steps 4 to 7 (see the module docstring)."""
+    async def _save(
+        self,
+        city: City,
+        action: AuditAction,
+        place_id: str | None,
+        changes: dict,
+        before_commit: Callable[[], None] | None = None,
+    ) -> None:
+        """
+        Steps 4 to 7 (see the module docstring). `before_commit` (Phase 7)
+        lets the caller change one more row in the SAME transaction: an
+        approval marks its candidate APPROVED together with the new place.
+        """
         now = clock.utc_now()
         city.content_hash = await self._check_city(city)
         city.content_version = city.content_version + 1
@@ -354,6 +387,8 @@ class CatalogAdminService:
                 created_at=now,
             )
         )
+        if before_commit is not None:
+            before_commit()
         await self.db.commit()
         # The job id names the version: two quick edits enqueue two builds,
         # and the second one's build is the one that matters (it reads the
@@ -385,7 +420,18 @@ class CatalogAdminService:
         city = await self.db.get(City, city_id, populate_existing=True)
         return await self._city_admin(city), city_etag(city)
 
-    async def create_place(self, city_id: str, data: PlaceCreate) -> tuple[PlaceAdmin, str]:
+    async def create_place(
+        self,
+        city_id: str,
+        data: PlaceCreate,
+        osm_ref: str | None = None,
+        before_commit: Callable[[Place], None] | None = None,
+    ) -> tuple[PlaceAdmin, str]:
+        """
+        A new place. Phase 7: an approved OpenStreetMap candidate comes
+        through here too (with its `osm_ref`, as source OSM), so it gets
+        the same checks, version, audit row and pack rebuild as any place.
+        """
         await self._lock_catalog()
         city = await self._live_city(city_id)
         if await self.db.get(Place, data.id) is not None:
@@ -402,11 +448,20 @@ class CatalogAdminService:
             latitude=data.latitude,
             longitude=data.longitude,
             status=CatalogStatus.ACTIVE,
+            source=PlaceSource.OSM if osm_ref is not None else PlaceSource.MANUAL,
+            osm_ref=osm_ref,
         )
         self.db.add(place)
         await self.db.flush()
         changes = diff({}, fields_of(place, PLACE_FIELDS))
-        await self._save(city, AuditAction.PLACE_CREATED, place.id, changes)
+        callback = None
+        if before_commit is not None:
+
+            def run_before_commit() -> None:
+                before_commit(place)
+
+            callback = run_before_commit
+        await self._save(city, AuditAction.PLACE_CREATED, place.id, changes, callback)
         place = await self.db.get(Place, data.id, populate_existing=True)
         return to_place_admin(place), place_etag(place)
 

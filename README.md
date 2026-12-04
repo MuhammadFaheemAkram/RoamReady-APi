@@ -34,18 +34,27 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 **Phase 5:**
 - trip dates (calendar days in the CITY's time zone) and a day for each stop, plus notes and "visited at";
 - the route: each leg's distance and an estimated walk;
-- "optimize": a shorter order (nearest neighbour + 2-opt), proposed as ready-to-push moves;
+- "optimize": a shorter order (nearest neighbour + 2-opt; from Phase 7: exact up to 8 stops, Or-opt above), proposed as ready-to-push moves;
 - "split into days": nearby stops on the same day, the same number each day;
 - "your trip starts tomorrow" at 18:00 in the trip's city (a cron job in the worker);
 - the demo trip is on 12–13 May 2027, planned over two days.
 
-**Phase 6 (this version):**
+**Phase 6:**
 - offline city packs: one gzipped file per city (its details and every place, exactly as the API returns them), named by the SHA-256 of its content and cached for a year;
 - a manifest (`/packs/manifest`) that tells a phone which packs changed, with an ETag (a repeat "Sync all" is one 304);
 - packs are rebuilt only when a city's content really changed, by the worker, the import and an hourly cron, and old files are cleaned up after 7 days;
 - an admin API for editors: change cities and places with `If-Match` (no lost updates), the content files' rules, and an audit log; every change rebuilds that city's pack;
 - the import no longer overwrites a city an editor changed (`--force` does), and hands it back to the files once they match;
 - measured: packs are 43 % of the JSON's size; a repeat "Sync all" goes from 9 requests to 1.
+
+**Phase 7 (this version):**
+- importing places from OpenStreetMap (the Overpass API): an admin asks for "Lisbon", the worker fetches, parses and stages up to 150 candidates (and a weekly cron refreshes every city);
+- a resilient HTTP client: timeouts, retries with exponential backoff and full jitter, `Retry-After`, a circuit breaker, one request at a time per worker;
+- duplicates of catalog places found in one SQL query (the same OSM element, or a similar name within 150 m);
+- a moderation queue for editors: approve (a new place, with "© OpenStreetMap contributors" on it), reject, or merge into an existing place; every approval rebuilds the city's pack;
+- crash-safe runs: a lease with a heartbeat, a fencing token, batches that commit on their own, and an upsert, so a run killed half-way resumes without duplicates;
+- sabotage tests (a 429 storm, timeouts, nonsense answers, a crash mid-run) on a REAL recorded Overpass answer; no test touches the network;
+- the trip optimizer is now exact for a normal day (up to 8 stops), and adds Or-opt moves above that.
 
 ---
 
@@ -168,13 +177,15 @@ FIREBASE_CREDENTIALS_FILE=secrets/firebase-service-account.json
 .venv/bin/uvicorn app.main:app --port 8010
 ```
 
-The worker (Phase 4: trip pushes; Phase 5: trip reminders every 15 minutes; Phase 6: pack builds and an hourly pack refresh), in a second terminal:
+The worker (Phase 4: trip pushes; Phase 5: trip reminders every 15 minutes; Phase 6: pack builds and an hourly pack refresh; Phase 7: OpenStreetMap imports, a weekly import of every city on Monday at 03:00, and a resume of stuck runs every 10 minutes), in a second terminal:
 
 ```bash
 .venv/bin/arq app.jobs.worker.WorkerSettings
 ```
 
-Open http://127.0.0.1:8010/docs. The demo travellers are `demo@roamready.app` (owns "Lisbon weekend") and `friend@roamready.app` (an editor of it), and `editor@roamready.app` is a catalog editor (Phase 6, the admin API), all with the password `DEMO_USER_PASSWORD` from `.env`. The seed also builds the city packs into `var/packs/` (gitignored).
+Open http://127.0.0.1:8010/docs. The demo travellers are `demo@roamready.app` (owns "Lisbon weekend") and `friend@roamready.app` (an editor of it), `editor@roamready.app` is a catalog editor (Phase 6, the admin API) and `admin@roamready.app` an admin (Phase 7: only admins start imports), all with the password `DEMO_USER_PASSWORD` from `.env`. The seed also builds the city packs into `var/packs/` (gitignored).
+
+OpenStreetMap imports (Phase 7) call the public Overpass API (`OVERPASS_URL`) from your machine, one request per city, with a generic User-Agent. To work offline, set `OSM_PROVIDER=fake` in `.env`: the worker then finds no new places. The tests never call the network either way (respx and a recorded answer).
 
 Check the Firebase key (a dry run that sends nothing), or send one real push to a phone:
 
@@ -224,7 +235,7 @@ Import the files over cities an editor changed (Phase 6; without it, those citie
 
 ---
 
-## API (Phases 1–6)
+## API (Phases 1–7)
 
 All under `/api/v1`.
 
@@ -300,7 +311,7 @@ POST /api/v1/me/sync/push
 | GET | `/packs/{cityId}` | 302 to the city's current pack file (503 `PACK_NOT_READY` + `Retry-After` before its first build) |
 | GET | `/static/packs/{file}` | outside `/api/v1`: the gzipped pack, `Cache-Control: public, max-age=31536000, immutable` |
 
-A pack is `{"format": 1, "city": <GET /cities/{id}>, "places": <GET /cities/{id}/places>}`. The app compares each `sha256` with the pack it holds, downloads only the different ones, gunzips, and checks the SHA-256 of the JSON before saving it.
+A pack is `{"format": 2, "city": <GET /cities/{id}>, "places": <GET /cities/{id}/places>}`. The app compares each `sha256` with the pack it holds, downloads only the different ones, gunzips, and checks the SHA-256 of the JSON before saving it.
 
 **Catalog admin (Phase 6, role EDITOR or ADMIN; travellers get 403):**
 
@@ -313,6 +324,21 @@ A pack is `{"format": 1, "city": <GET /cities/{id}>, "places": <GET /cities/{id}
 | GET | `/admin/audit` | `?cityId=&before=&limit=30` → newest first: who, what, `changes` `{field: {from, to}}`, the city's version |
 
 Every change is checked with the content files' rules (422 `CONTENT_RULES` with an `errors` list), bumps the city's version and the catalog version, writes one audit row, and queues that city's pack build. Sending the values a row already has changes nothing.
+
+**OpenStreetMap imports and moderation (Phase 7, role EDITOR or ADMIN):**
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | `/admin/imports` | **ADMIN only**: `{cityId}` → 202, a QUEUED run (409 `IMPORT_IN_PROGRESS` if the city has one open, 409 `CITY_RETIRED`) |
+| GET | `/admin/imports` | `?cityId=&limit=20` → newest first: status (QUEUED, RUNNING, SUCCEEDED, FAILED), `attempts`, `stats`, `error` |
+| GET | `/admin/imports/{id}` | one run; poll it after the POST |
+| GET | `/admin/candidates` | `?cityId=&status=NEW\|DUPLICATE\|APPROVED\|REJECTED\|MERGED&before=&limit=30` → `{items, nextBefore}` (newest first) |
+| GET | `/admin/candidates/{id}` | `osmRef`, `osmUrl`, name, category, position, the kept `tags`, and `match` (the catalog place it may duplicate: `similarity`, `distanceM`) |
+| POST | `/admin/candidates/{id}/approve` | `{description, imageUrl, rating}` (+ optional `id`, `name`, `category`, `ignoreDuplicate`, `note`) → a new place, `source: OSM`; 409 `CANDIDATE_IS_DUPLICATE` unless `ignoreDuplicate` |
+| POST | `/admin/candidates/{id}/reject` | `{note?}` |
+| POST | `/admin/candidates/{id}/merge` | `{placeId?, note?}`: links the OSM element to an existing place (default: its `match`); the place's data stays ours (422 `MERGE_TARGET_REQUIRED`, 409 `PLACE_ALREADY_LINKED`) |
+
+A candidate is decided once (409 `CANDIDATE_ALREADY_REVIEWED`). Approve and merge are catalog edits like any other: the content rules, a new city version, an audit row, a pack build. Places from OpenStreetMap carry `"attribution": "© OpenStreetMap contributors"` in every place response and in the packs (the ODbL licence asks for it); the team's own places have `null`.
 
 Nearby, locate and search answer with `Cache-Control: private, max-age=60` (they depend on where you are) and share a limit of 120 requests a minute per IP address (429 with `Retry-After` beyond it).
 
@@ -335,37 +361,46 @@ roamready-api/
 │   │   ├── router.py            all /api/v1 routers + their documented errors
 │   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
 │   │                            trips (reads), sync (push, pull), sharing (Phase 4),
-│   │                            planning (Phase 5), packs + admin_catalog (Phase 6), health
+│   │                            planning (Phase 5), packs + admin_catalog (Phase 6),
+│   │                            admin_ingestion (Phase 7), health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py),
-│   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4)
+│   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4),
+│   │                            resilient_http.py: retries, backoff, circuit breaker (Phase 7)
 │   ├── domain/
 │   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
 │   │   ├── geo.py               haversine distance in plain Python
 │   │   ├── fractional_index.py  sort keys for stop order (pure)
 │   │   ├── activity.py          the words of trip activity and pushes (pure)
 │   │   ├── trip_days.py         dates and "today" in the city's clock (Phase 5)
-│   │   ├── route_planning.py    distances, walking estimate, 2-opt, split-days (Phase 5)
+│   │   ├── route_planning.py    distances, walking estimate, exact / 2-opt + Or-opt, split-days (Phase 5, 7)
 │   │   ├── reorder.py           the fewest MOVE_STOPs for a new order (Phase 5)
-│   │   └── packs.py             canonical JSON, SHA-256, reproducible gzip, file names (Phase 6)
+│   │   ├── packs.py             canonical JSON, SHA-256, reproducible gzip, file names (Phase 6)
+│   │   └── osm.py               OpenStreetMap elements → places: query, names, categories, collapsing (Phase 7)
+│   ├── integrations/
+│   │   └── overpass.py          the PlaceSource interface, the Overpass client and a fake (Phase 7)
 │   ├── jobs/                    the arq worker: trip pushes (Phase 4), trip reminders (Phase 5, cron),
-│   │                            pack builds + the hourly refresh (Phase 6)
+│   │                            pack builds + the hourly refresh (Phase 6),
+│   │                            imports + the weekly cron + resuming stuck runs (Phase 7)
 │   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type;
 │   │                            trip.py + sync.py = your data, the change log and its triggers;
 │   │                            sharing.py = members, invites, activity;
-│   │                            catalog_admin.py = city packs and the audit log (Phase 6)
+│   │                            catalog_admin.py = city packs and the audit log (Phase 6);
+│   │                            ingestion.py = import runs and place candidates (Phase 7)
 │   ├── repositories/            queries for users, refresh tokens, devices
 │   ├── schemas/                 request/response shapes (camelCase JSON)
 │   └── services/                auth, account, devices, catalog reads, catalog import,
 │                                geo (nearby, locate), search, trips, sync_push, sync_pull,
 │                                trip_access (THE permission check), sharing, trip_notify,
 │                                push_delivery, planning (Phase 5), pack_builder,
-│                                pack_service, catalog_admin (Phase 6)
+│                                pack_service, catalog_admin (Phase 6),
+│                                ingestion (runs, staging, duplicates), moderation (Phase 7)
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
 ├── scripts/                     import_content, seed_demo_data, measure_geo, measure_packs, check_fcm
 ├── var/packs/                   the built city packs (gitignored; nginx serves them in Phase 8)
-├── tests/                       pytest, against a real PostgreSQL + PostGIS test database
+├── tests/                       pytest, against a real PostgreSQL + PostGIS test database;
+│                                fixtures/overpass_lisbon.json = a real, trimmed Overpass answer (Phase 7)
 └── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
 
@@ -503,7 +538,7 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | Shortening a trip unschedules the stops past its end | "Day 5" of a 3-day trip is nonsense; the trigger syncs the server's own change |
 | `status` / `currentDay` only in REST reads, not in the pull | They change at midnight with no edit; a synced copy would go stale |
 | Optimize and split-days PROPOSE operations; the app pushes them | One write path: checks, locks, history, push, offline outbox and Undo all keep working |
-| Nearest neighbour + 2-opt, the better of two starts | TSP is NP-hard; this is within a few % of optimal, 100 stops in ~6 ms, and never worse than your own order |
+| Exact up to 8 stops; above that nearest neighbour + 2-opt + Or-opt (changed in Phase 7) | A normal day is 8 stops or fewer: the best order in ~1.5 ms. Above, TSP is NP-hard: the heuristic was exact on 397 of 400 seeded trips (worst 2.7 % longer), 100 stops in ~37 ms, never worse than your own order |
 | Haversine in Python for /route and /optimize | n² pairs for the optimizer; ~0.5 % from PostGIS, far below the 30 % walking guess; one formula for both answers |
 | Walking = straight line × 1.3 at 4.8 km/h, shown as "~" | An honest estimate without a routing engine |
 | Split-days: route first, cluster second, balanced by count | Consecutive pieces of a short route are neighbourhoods, already in walking order |
@@ -535,6 +570,29 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | Retiring places, never deleting them | Saved places and trip stops keep pointing at a real row; it can be restored |
 | An hourly `refresh_packs` cron | Catches a build lost while Redis or the worker was down |
 
+## Design Decisions (Phase 7)
+
+| Decision | Why |
+| --- | --- |
+| A `PlaceSource` interface; Overpass and a fake behind it | The jobs don't know where places come from; tests and offline work use the fake; another provider is one class |
+| Candidates are STAGED; an editor decides | OSM has no descriptions, photos or ratings, and its tags are uneven: a lead for a person, not a page in the guide |
+| Only elements with a `name` and a `wikidata` tag, the most notable 150 | Notable sights, not every bench; a queue an editor can actually finish |
+| Retries with exponential backoff and FULL jitter, at least `Retry-After` | Spreads retries out instead of every worker hammering at the same second; the server's wish is respected |
+| `Retry-After` over 2 minutes: give up (`RetryLaterError`), don't sleep | A worker is never blocked for an hour; the run fails with the reason and the next one tries |
+| A circuit breaker (5 failures → open for 5 minutes, then one trial) | A service that's down isn't hammered by every job; jobs fail fast while it recovers |
+| Only 429 / 5xx / timeouts are retried and counted against the breaker | A 400 means OUR request is wrong: retrying can't help, and the service is up |
+| One request at a time per worker, at least 1 s apart | Overpass is a free, shared service with a fair-use policy; politeness is a requirement, not an option |
+| No transaction open during the HTTP call | A 45-second fetch must not hold a database connection or locks |
+| A lease (`heartbeat_at`) + `attempts` as a fencing token | A crashed run is taken over after 10 minutes; a slow worker that lost its lease notices at its next heartbeat and stops |
+| Stage in batches of 50, each committed; an upsert on `osm_ref` | A crash loses at most one batch; running again updates, never duplicates; decided candidates are never touched |
+| One open run per city: a partial unique index | Two clicks, or a click and the cron, can't start two imports; the database says so, not a check-then-insert |
+| Duplicates: the same OSM element, or a name similarity ≥ 0.5 within 150 m, in one SQL query | `pg_trgm` + `ST_DWithin` on indexes; every OSM name (`name`, `name:en`, `int_name`) is compared, so "Torre de Belém" finds "Belém Tower" |
+| Approve goes through the admin catalog's write path | The same content rules, version bump, audit row and pack build as a hand edit: no second, weaker door into the catalog |
+| Merge links the OSM element, keeps our data (`source` stays MANUAL) | Next week's import knows the element; our hand-written description isn't replaced or credited to OSM |
+| `attribution` on each OSM place, in the API and the packs | The ODbL asks for credit wherever the data is shown; a phone offline still has it |
+| Pack format 2, and the manifest lists only the current format | A worker still running old code can build old-format packs; the manifest must never point a new app at them |
+| Starting an import is ADMIN only; reviewing is EDITOR | It calls a third party's service on our behalf; reviewing is everyday editorial work |
+
 ---
 
 ## Exercises
@@ -559,3 +617,8 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 18. (Phase 6) As `editor@roamready.app`, `GET /admin/places/belem-tower`, then PATCH its rating twice with the SAME `If-Match`. Read the 412 and explain what the app should do next. Then check `GET /packs/manifest` with the old ETag.
 19. (Phase 6) Edit Lisbon through the admin API, then run `scripts.import_content`. Copy the edit into `content/cities/lisbon.yaml` and run it again. What do the two runs print, and why is the second one not a new version?
 20. (Phase 6) Run `scripts.measure_packs`. With ETags, why does "before" already get the repeat sync down to 0 bytes, and what do packs still win? Work out both columns for 300 cities.
+21. (Phase 7) In `tests/test_resilient_http.py`, change `backoff_delay` to return the ceiling with no jitter and run the tests. Which test notices? Then explain what happens when 50 workers all retry a 503 at 2, 4, 8 s exactly.
+22. (Phase 7) As `admin@roamready.app`, start an import of Porto with `OSM_PROVIDER=fake` and then for real. Read `GET /admin/imports/{id}`: which `stats` line tells you how many sights didn't make the top 150, and how would you change the query to get fewer?
+23. (Phase 7) Run the duplicate query (`MARK_DUPLICATES_SQL` in `app/services/ingestion.py`) by hand in psql for "Torre de Belém". Then lower the threshold to 0.3: what new matches appear, and which of them are wrong?
+24. (Phase 7) In `ingestion._heartbeat`, remove `ImportRun.attempts == attempt` from the UPDATE and run `pytest -k lease`. Explain what a fencing token protects against that the lease alone doesn't.
+25. (Phase 7) Remove the `.where(CityPack.format == PACK_FORMAT)` from `latest_packs_statement` and run `pytest tests/test_packs.py`. Describe the deploy in which this bug would reach real phones.

@@ -31,7 +31,9 @@ import json
 
 # The JSON layout of a pack. Bump it when the document's SHAPE changes (a new
 # field): every city then gets a new pack, and phones download them again.
-PACK_FORMAT = 1
+#   1  Phase 6
+#   2  Phase 7: places have `attribution` (OpenStreetMap credit, or null)
+PACK_FORMAT = 2
 
 # Short enough for a readable file name, long enough that two different
 # contents never share one (16 hex = 64 bits).

@@ -36,6 +36,7 @@ from app.repositories import UserRepository
 from app.services import (
     AuthService,
     CatalogAdminService,
+    ModerationService,
     CatalogService,
     DeviceService,
     GeoService,
@@ -170,6 +171,10 @@ async def get_catalog_admin_service(db: DbSession, user: CurrentUser) -> Catalog
     return CatalogAdminService(db, user)
 
 
+async def get_moderation_service(db: DbSession, user: CurrentUser) -> ModerationService:
+    return ModerationService(db, user)
+
+
 async def get_pack_service(db: DbSession) -> PackService:
     return PackService(db)
 
@@ -204,3 +209,4 @@ SharingServiceDep = Annotated[SharingService, Depends(get_sharing_service)]
 PlanningServiceDep = Annotated[PlanningService, Depends(get_planning_service)]
 PackServiceDep = Annotated[PackService, Depends(get_pack_service)]
 CatalogAdminServiceDep = Annotated[CatalogAdminService, Depends(get_catalog_admin_service)]
+ModerationServiceDep = Annotated[ModerationService, Depends(get_moderation_service)]

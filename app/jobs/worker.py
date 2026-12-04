@@ -18,7 +18,10 @@ RoamReady's worker runs:
     refresh_packs        Phase 6, a CRON job: every hour, build what's missing and
                          remove old packs                         app/jobs/pack_jobs.py
 
-Phase 7 adds OpenStreetMap imports.
+    run_place_import     Phase 7: one OpenStreetMap import run (the only code that
+                         calls Overpass)                          app/jobs/import_jobs.py
+    weekly_place_imports Phase 7, a CRON job: Mondays 03:00 UTC, every active city
+    resume_stale_imports Phase 7, a CRON job: every 10 minutes, runs whose worker died
 
 CRON IN ARQ: `cron(function, minute={0, 15, 30, 45})` runs the function
 at those minutes of every hour. Each run has a job id made from its
@@ -34,13 +37,15 @@ push that was never sent is caught up by the next one for that trip
 
 import logging
 
-from arq import cron
+from arq import cron, func
 
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging import setup_logging
 from app.core.push import get_sender
 from app.core.queue import redis_settings
+from app.integrations.overpass import new_gate
+from app.jobs.import_jobs import resume_stale_imports, run_place_import, weekly_place_imports
 from app.jobs.pack_jobs import build_pack, refresh_packs
 from app.jobs.reminder_jobs import send_trip_reminders
 from app.jobs.trip_jobs import send_trip_activity
@@ -55,6 +60,9 @@ async def startup(ctx: dict) -> None:
     # The push sender (FCM or log), created once: initializing the Firebase
     # app reads the service-account key and sets up its HTTP client.
     ctx["push"] = get_sender()
+    # Phase 7: Overpass's lock, spacing and circuit breaker, shared by every
+    # import job of this process (app/core/resilient_http.py).
+    ctx["osm_gate"] = new_gate()
 
 
 async def shutdown(ctx: dict) -> None:
@@ -66,10 +74,14 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     """What `arq app.jobs.worker.WorkerSettings` reads."""
 
-    functions = [send_trip_activity, build_pack]
+    # An import may wait ~45 s for Overpass, plus retries and backoff: its
+    # own timeout, longer than the default 60 s of the quick jobs.
+    functions = [send_trip_activity, build_pack, func(run_place_import, timeout=900)]
     cron_jobs = [
         cron(send_trip_reminders, minute={0, 15, 30, 45}, run_at_startup=True),
         cron(refresh_packs, minute=5, run_at_startup=True),
+        cron(weekly_place_imports, weekday="mon", hour=3, minute=0),
+        cron(resume_stale_imports, minute={2, 12, 22, 32, 42, 52}),
     ]
     on_startup = startup
     on_shutdown = shutdown

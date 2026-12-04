@@ -41,6 +41,7 @@ import app.core.queue as queue_module  # noqa: E402
 from app.core.database import create_db_engine, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.domain.content import Content, load_content  # noqa: E402
+from app.integrations.overpass import new_gate  # noqa: E402
 from app.main import app  # noqa: E402
 from app.models import Base, User, UserRole, UserSettings  # noqa: E402
 
@@ -126,7 +127,8 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters, "
                 "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations, "
-                "trip_members, trip_invites, trip_activity, trip_reminders, city_packs, catalog_audit CASCADE"
+                "trip_members, trip_invites, trip_activity, trip_reminders, city_packs, catalog_audit, "
+                "import_runs, place_candidates RESTART IDENTITY CASCADE"
             )
         )
 
@@ -210,7 +212,8 @@ def push_sender(monkeypatch) -> FakePushSender:
 @pytest.fixture
 def worker_ctx(push_sender) -> dict:
     """The ctx arq gives a job, pointed at the test database and the fake sender."""
-    return {"sessions": TestSessionLocal, "push": push_sender}
+    # Phase 7: a fresh Overpass gate per test (tests set ctx["places_source"] to a fake).
+    return {"sessions": TestSessionLocal, "push": push_sender, "osm_gate": new_gate()}
 
 
 async def override_get_db():
@@ -295,6 +298,15 @@ async def editor_client(client):
     """Eva, an EDITOR (Phase 6: the admin catalog)."""
     await create_user("eva@example.com", name="Eva Editor", role=UserRole.EDITOR)
     tokens = await login(client, "eva@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def admin_client(client):
+    """Adam, an ADMIN (Phase 7: starts OpenStreetMap imports)."""
+    await create_user("adam@example.com", name="Adam Admin", role=UserRole.ADMIN)
+    tokens = await login(client, "adam@example.com")
     async with make_client(bearer(tokens)) as logged_in:
         yield logged_in
 

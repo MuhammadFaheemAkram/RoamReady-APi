@@ -193,6 +193,7 @@ next run: the row exists -> not a candidate
 - **Real walking routes:** a routing engine (OSRM on OpenStreetMap, or a paid API) for street distances and directions, cached per pair of places.
 - **Stale proposals:** a proposal could carry a fingerprint of the stop order. On Apply, the app re-asks if another editor changed the trip in between (today the moves still apply, possibly giving a mixed order).
 - **Smarter optimize:** keep visited stops in place ("optimize the rest of today"); Or-opt moves on top of 2-opt; opening hours ("Gulbenkian closed on Tuesdays" as data, not a note).
+  - *Update (Phase 7):* a Hypothesis run found a trip where 2-opt alone was 14 % longer than the best order. The optimizer is now exact up to 8 stops (`best_order_exact`, ~1.5 ms) and adds Or-opt moves above that (`heuristic_order`, exact on 397 of 400 seeded trips). See [PHASE_7_SUMMARY.md](PHASE_7_SUMMARY.md).
 - **Split by time, not count:** balance days by walking time plus a visit duration per category.
 - **Reminder lead time as a setting** ("the morning of", "2 days before"), and a "day N starts" morning push during the trip.
 - **CPU isolation:** if trips grew to thousands of stops, run the optimizer in a thread or a worker job.

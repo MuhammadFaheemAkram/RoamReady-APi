@@ -13,6 +13,7 @@ Hypothesis checks on hundreds of random cities' worth of stops:
 """
 
 import itertools
+import random
 import time
 import uuid
 
@@ -24,9 +25,11 @@ from app.domain.fractional_index import keys_between, keys_for
 from app.domain.reorder import longest_increasing_positions, new_keys
 from app.domain.route_planning import (
     DETOUR_FACTOR,
+    EXACT_MAX_STOPS,
     Point,
     balanced_sizes,
     distance_matrix,
+    heuristic_order,
     nearest_neighbour,
     optimize_order,
     path_length,
@@ -148,19 +151,62 @@ def best_length(points: list[Point], start: int) -> float:
 
 
 @settings(max_examples=60, deadline=None)
-@given(st.lists(coordinate, min_size=3, max_size=7))
-def test_small_trips_are_close_to_the_best_order(coordinates):
+@given(st.lists(coordinate, min_size=3, max_size=EXACT_MAX_STOPS))
+def test_small_trips_get_the_best_order(coordinates):
     """
-    Brute force (every order: 6! = 720 for 7 stops) gives the true best.
-    2-opt is a heuristic, so it CAN miss it; on a handful of stops it
-    should be within a few percent. (In practice it's usually exact.)
+    Phase 7: up to EXACT_MAX_STOPS, /optimize tries every order, so it
+    equals the brute force here. (Phase 5 asserted "within 10 %" of the
+    heuristic instead, and Hypothesis found an 11 % case: a heuristic can't
+    promise a bound like that.)
     """
     points = points_from(coordinates)
     order = optimize_order(points, 0)
-    found = path_length(order, distance_matrix(points))
-    best = best_length(points, 0)
-    assert found >= best - 0.01  # sanity: nothing beats the best
-    assert found <= best * 1.10 + 1.0
+    assert path_length(order, distance_matrix(points)) == pytest.approx(best_length(points, 0), abs=0.01)
+
+
+def test_the_heuristic_is_usually_exact():
+    """
+    The heuristic (for trips above EXACT_MAX_STOPS) measured where an
+    oracle exists: 400 small trips, a FIXED seed so the numbers never
+    flake, coordinates on a grid so ties (the hard case) are common.
+    A statistical claim, the honest kind for a heuristic.
+    """
+    generator = random.Random(11)
+    ratios = []
+    for _ in range(400):
+        count = generator.randint(5, 8)
+        coordinates = []
+        for _ in range(count):
+            coordinates.append(
+                (round(generator.uniform(38.70, 38.80) * 32) / 32, round(generator.uniform(-9.30, -9.10) * 32) / 32)
+            )
+        points = points_from(coordinates)
+        matrix = distance_matrix(points)
+        found = path_length(heuristic_order(list(range(count)), matrix), matrix)
+        best = best_length(points, 0)
+        ratios.append(found / best if best else 1.0)
+    exact = 0
+    for ratio in ratios:
+        if ratio < 1.0001:
+            exact = exact + 1
+    assert exact >= 380  # at least 95 % exactly the best (measured: 397)
+    assert max(ratios) < 1.10  # measured: 2.7 % at worst on this sample
+
+
+def test_or_opt_finds_what_two_opt_cant():
+    """
+    Hypothesis's counterexample (Phase 7): a street, the start in the
+    middle, one stop 5.4 km east and two west. Nearest neighbour picks west
+    (a tie), and no single reversal helps: 2-opt alone stops at 21.7 km.
+    Moving the east stop to second place gives the best, 19.0 km.
+    """
+    points = points_from([(38.75, -9.1875), (38.75, -9.25), (38.75, -9.28125), (38.75, -9.125)])
+    matrix = distance_matrix(points)
+    stuck = two_opt([0, 1, 2, 3], matrix)
+    assert stuck in ([0, 1, 2, 3], [0, 3, 2, 1], [0, 2, 1, 3])
+    order = heuristic_order([0, 1, 2, 3], matrix)
+    assert order == [0, 3, 1, 2]
+    assert path_length(order, matrix) == pytest.approx(best_length(points, 0))
 
 
 def test_two_opt_untangles_a_crossing():
@@ -180,8 +226,6 @@ def test_two_opt_untangles_a_crossing():
 
 def test_a_hundred_stops_take_milliseconds():
     """The service runs this on the event loop (app/services/planning_service.py): it must stay quick."""
-    import random
-
     generator = random.Random(7)
     coordinates = []
     for _ in range(100):

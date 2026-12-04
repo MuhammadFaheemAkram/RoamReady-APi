@@ -3,7 +3,9 @@ ROUTE PLANNING (Phase 5): pure functions on a list of points. No database,
 no FastAPI: tests/test_route_planning.py checks them with Hypothesis.
 
     route legs and totals         what /route answers
-    nearest neighbour + 2-opt     what /optimize proposes
+    exact up to 8 stops,          what /optimize proposes
+    then nearest neighbour
+      + 2-opt + Or-opt
     route first, cluster second   what /split-days proposes
 
 DISTANCES: HAVERSINE, IN PYTHON (app/domain/geo.py)
@@ -36,6 +38,20 @@ heuristics, both explainable on a whiteboard:
      reconnect them). Repeat until no such swap helps: a "2-opt local
      optimum". Typically within ~5 % of the best route. It also untangles
      every crossing: two crossing legs can always be swapped shorter.
+  3. OR-OPT (added in Phase 7): take a run of 1 to 3 consecutive stops
+     and put it somewhere else (either way round). 2-opt can't do that in
+     one move, and some orders are stuck without it. Hypothesis found one:
+     four stops on a street, the start between them with a stop 5 km
+     EAST and one 5 km WEST. Nearest neighbour picks west (a tie), and
+     every single reversal is no shorter; moving the east stop to second
+     place is 14 % shorter. 2-opt and Or-opt alternate until neither helps.
+
+EXACT FOR A NORMAL DAY (also Phase 7). Even with Or-opt, a heuristic has
+no GUARANTEE: Hypothesis kept finding small trips 11 % off the best. But
+a walking day rarely has more than 8 stops, and 8 stops (start fixed)
+have only 7! = 5,040 orders: trying them ALL takes a few milliseconds.
+So up to EXACT_MAX_STOPS the answer is the true best order; above it,
+the heuristic (tested for its invariants, and statistically for quality).
 
 FIXED START, OPEN END. The first stop stays first (where you start the
 day: often the hotel, or the stop you already planned first), and the
@@ -47,6 +63,7 @@ order, and the shorter of the two results wins. A hand-planned order that
 is already good is kept (and the app proposes nothing to change).
 """
 
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -218,15 +235,114 @@ def two_opt(order: list[int], matrix: list[list[float]]) -> list[int]:
     return route
 
 
+def or_opt(order: list[int], matrix: list[list[float]]) -> list[int]:
+    """
+    Move a run of 1 to 3 consecutive stops to the best other place, as
+    long as that helps (first improvement, like two_opt). Position 0 never
+    moves. Each candidate move is costed in O(1) from the matrix:
+
+        saving = what removing the run saves:  prev->first + last->next - prev->next
+        cost   = what inserting it costs:      a->first + last->b - a->b   (or reversed)
+
+    No `next` / no `b` = the open end: no leg there.
+    """
+    route = list(order)
+    count = len(route)
+    for _ in range(MAX_PASSES):
+        improved = False
+        for length in (1, 2, 3):
+            for i in range(1, count - length + 1):
+                first = route[i]
+                last = route[i + length - 1]
+                before = route[i - 1]
+                after = route[i + length] if i + length < count else None
+                saving = matrix[before][first]
+                if after is not None:
+                    saving = saving + matrix[last][after] - matrix[before][after]
+                rest = route[:i] + route[i + length :]
+                # Insert between rest[k-1] and rest[k] (k from 1: the start stays first).
+                for k in range(1, len(rest) + 1):
+                    if k == i:
+                        continue  # its own place
+                    a = rest[k - 1]
+                    b = rest[k] if k < len(rest) else None
+                    forward = matrix[a][first]
+                    backward = matrix[a][last]
+                    if b is not None:
+                        forward = forward + matrix[last][b] - matrix[a][b]
+                        backward = backward + matrix[first][b] - matrix[a][b]
+                    segment = route[i : i + length]
+                    if saving - forward > EPSILON_M:
+                        route = rest[:k] + segment + rest[k:]
+                        improved = True
+                        break
+                    if length > 1 and saving - backward > EPSILON_M:
+                        route = rest[:k] + list(reversed(segment)) + rest[k:]
+                        improved = True
+                        break
+                if improved:
+                    break
+            if improved:
+                break
+        if not improved:
+            break
+    return route
+
+
+def local_search(order: list[int], matrix: list[list[float]]) -> list[int]:
+    """2-opt, then Or-opt, again and again until neither shortens the route (each never makes it longer)."""
+    route = two_opt(order, matrix)
+    for _ in range(MAX_PASSES):
+        moved = or_opt(route, matrix)
+        if path_length(moved, matrix) >= path_length(route, matrix) - EPSILON_M:
+            break
+        route = two_opt(moved, matrix)
+    return route
+
+
+# 7! = 5,040 orders to try: a few milliseconds. 9 stops would be 40,320 (~50 ms), 10 would be 362,880.
+EXACT_MAX_STOPS = 8
+
+
+def best_order_exact(current: list[int], matrix: list[list[float]]) -> list[int]:
+    """
+    Every order of the stops after the start, the shortest kept. Ties keep
+    the CURRENT order (it's the first permutation tried, and only a
+    strictly shorter one replaces it): no pointless moves.
+    """
+    best = list(current)
+    best_length = path_length(best, matrix)
+    for rest in itertools.permutations(current[1:]):
+        order = [current[0], *rest]
+        length = path_length(order, matrix)
+        if length < best_length - EPSILON_M:
+            best = order
+            best_length = length
+    return best
+
+
+def heuristic_order(current: list[int], matrix: list[list[float]]) -> list[int]:
+    """
+    For bigger trips. Two candidates, both polished by local_search (2-opt + Or-opt):
+      - nearest neighbour from the start;
+      - the current order.
+    The shorter wins; on a tie, the current order (no pointless moves).
+    """
+    polished_current = local_search(current, matrix)
+    polished_greedy = local_search(nearest_neighbour(matrix, current[0]), matrix)
+    if path_length(polished_greedy, matrix) < path_length(polished_current, matrix) - EPSILON_M:
+        return polished_greedy
+    return polished_current
+
+
 def optimize_order(points: list[Point], start: int = 0) -> list[int]:
     """
     The proposed visiting order, as indexes into `points` (which are in
     the CURRENT order). `start` stays first.
 
-    Two candidates, both polished by 2-opt:
-      - nearest neighbour from the start;
-      - the current order (with the start moved to the front).
-    The shorter wins; on a tie, the current order (no pointless moves).
+    Up to EXACT_MAX_STOPS: the best order (best_order_exact). Above:
+    heuristic_order. Either way, never longer than the current order
+    (with the start moved to the front), which wins ties.
     """
     count = len(points)
     if count <= 2:
@@ -242,12 +358,9 @@ def optimize_order(points: list[Point], start: int = 0) -> list[int]:
     for index in range(count):
         if index != start:
             current.append(index)
-    polished_current = two_opt(current, matrix)
-    polished_greedy = two_opt(nearest_neighbour(matrix, start), matrix)
-
-    if path_length(polished_greedy, matrix) < path_length(polished_current, matrix) - EPSILON_M:
-        return polished_greedy
-    return polished_current
+    if count <= EXACT_MAX_STOPS:
+        return best_order_exact(current, matrix)
+    return heuristic_order(current, matrix)
 
 
 # ------------------------------------------------------------------ split into days

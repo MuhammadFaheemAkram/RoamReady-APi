@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 
 from app.core import clock
 from app.domain.content import Content
-from app.domain.packs import canonical_json, compress, pack_file_name, sha256_hex
+from app.domain.packs import PACK_FORMAT, canonical_json, compress, pack_file_name, sha256_hex
 from app.models import CityPack
 from app.services import pack_builder
 from app.services.pack_builder import build_all_packs, build_city_pack, collect_old_packs
@@ -88,7 +88,7 @@ async def test_a_pack_is_exactly_what_the_api_returns(client, imported, pack_dir
     raw = gzip.decompress(path.read_bytes())
     pack = json.loads(raw)
 
-    assert pack["format"] == 1
+    assert pack["format"] == PACK_FORMAT
     assert pack["city"] == (await client.get(f"{API}/cities/lisbon")).json()
     assert pack["places"] == (await client.get(f"{API}/cities/lisbon/places")).json()
     # The name and the row carry the hash of the uncompressed JSON.
@@ -149,7 +149,7 @@ async def test_two_builders_at_once_agree(imported, pack_dir):
 
 async def test_a_new_pack_format_rebuilds_at_the_same_version(imported, pack_dir, monkeypatch):
     first = await build("lisbon")
-    monkeypatch.setattr(pack_builder, "PACK_FORMAT", 2)
+    monkeypatch.setattr(pack_builder, "PACK_FORMAT", PACK_FORMAT + 1)
     second = await build("lisbon")
     assert second.built and second.version == first.version
     assert second.file_name != first.file_name
@@ -185,7 +185,7 @@ async def test_manifest_lists_the_newest_pack_of_each_city(client, imported, pac
     response = await client.get(f"{API}/packs/manifest")
     assert response.status_code == 200
     manifest = response.json()
-    assert manifest["format"] == 1
+    assert manifest["format"] == PACK_FORMAT
     assert [entry["cityId"] for entry in manifest["packs"]] == sorted(city.id for city in real_content().cities)
     lisbon = manifest["packs"][[entry["cityId"] for entry in manifest["packs"]].index("lisbon")]
     assert lisbon["url"].startswith("/static/packs/lisbon.")
@@ -259,3 +259,20 @@ async def test_the_packs_are_far_smaller_than_the_json(imported, pack_dir):
     async with TestSessionLocal() as session:
         raw, packed = (await session.execute(select(func.sum(CityPack.raw_bytes), func.sum(CityPack.gzip_bytes)))).one()
     assert packed < raw * 0.6
+
+
+async def test_an_old_worker_cant_put_an_old_format_in_the_manifest(client, imported, pack_dir, monkeypatch, frozen_clock):
+    """
+    A deploy: the new code builds format N; a worker still on the old code
+    builds format N-1 a moment LATER (newer by built_at). The manifest must
+    keep pointing at format N. (Found in the Phase 7 live check.)
+    """
+    current = await build("lisbon")
+    frozen_clock.instant = clock.utc_now() + timedelta(seconds=1)
+    monkeypatch.setattr(pack_builder, "PACK_FORMAT", PACK_FORMAT - 1)  # the old worker's code
+    old = await build("lisbon")
+    monkeypatch.setattr(pack_builder, "PACK_FORMAT", PACK_FORMAT)  # back to this server's code
+    assert old.built and old.file_name != current.file_name
+    lisbon = [entry for entry in (await client.get(f"{API}/packs/manifest")).json()["packs"] if entry["cityId"] == "lisbon"]
+    assert lisbon[0]["url"].endswith(current.file_name)
+    assert (await client.get(f"{API}/packs/lisbon")).headers["location"].endswith(current.file_name)

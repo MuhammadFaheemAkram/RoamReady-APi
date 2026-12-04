@@ -15,3 +15,7 @@ pyflakes==4.1.0
 # Hypothesis generates hundreds of random coordinates and checks a RULE for
 # each ("PostGIS and our haversine formula agree within 0.5 %").
 hypothesis==6.170.27
+
+# Phase 7: answers httpx requests with RECORDED responses (tests never call
+# OpenStreetMap): a 429 storm, timeouts, HTML instead of JSON, on demand.
+respx==0.23.1

@@ -18,6 +18,8 @@ Demo data for trying the API and the apps.
   5. (Phase 6) builds the offline packs, and creates an EDITOR account,
      editor@roamready.app "Demo Editor" (the same password), for trying
      the admin catalog in /docs
+  6. (Phase 7) creates an ADMIN account, admin@roamready.app "Demo Admin"
+     (the same password): only an admin can start an OpenStreetMap import
 
 Step 3 goes through the SAME sync push the apps use, with FIXED ids
 (uuid5 of a name): running the script again replays the same opIds, so
@@ -51,6 +53,8 @@ FRIEND_EMAIL = "friend@roamready.app"
 FRIEND_NAME = "Demo Friend"
 EDITOR_EMAIL = "editor@roamready.app"
 EDITOR_NAME = "Demo Editor"
+ADMIN_EMAIL = "admin@roamready.app"  # Phase 7: only an ADMIN starts OpenStreetMap imports
+ADMIN_NAME = "Demo Admin"
 
 # A namespace for the demo's stable ids: uuid5(namespace, "trip") is the same UUID on every run.
 DEMO_NAMESPACE = uuid.UUID("6b5c7e0a-3f8e-4d6b-9a51-2f0c4b7d1e90")
@@ -120,6 +124,7 @@ async def seed() -> None:
     await create_traveller(DEMO_EMAIL, DEMO_NAME)
     await create_traveller(FRIEND_EMAIL, FRIEND_NAME)
     await create_traveller(EDITOR_EMAIL, EDITOR_NAME, UserRole.EDITOR)
+    await create_traveller(ADMIN_EMAIL, ADMIN_NAME, UserRole.ADMIN)
 
     async with SessionLocal() as session:
         user = (await session.scalars(select(User).where(User.email == DEMO_EMAIL))).one()
