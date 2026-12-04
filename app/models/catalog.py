@@ -120,6 +120,12 @@ class City(TimestampMixin, Base):
     # 1, 2, 3, ...: goes up by one each time content_hash changes.
     content_version: Mapped[int] = mapped_column(Integer, default=1)
 
+    # Phase 6: when an editor last changed this city (or one of its places)
+    # through the admin API. NULL: the content file is in charge. Not NULL:
+    # the DATABASE is, and the file import skips this city (unless --force),
+    # so a deploy can't silently undo an editor's fix. (catalog_import.py)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
     def __repr__(self) -> str:
         return f"<City {self.id} v{self.content_version}>"
 

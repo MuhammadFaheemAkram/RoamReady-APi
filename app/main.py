@@ -20,7 +20,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from app.api.router import api_router
-from app.api.routes import health
+from app.api.routes import health, packs
 from app.core.config import settings
 from app.core.database import engine
 from app.core.queue import close_queue
@@ -58,3 +58,5 @@ register_exception_handlers(app)
 app.middleware("http")(request_context_middleware)
 app.include_router(health.router)
 app.include_router(api_router, prefix=settings.api_v1_prefix)
+# Phase 6: the pack files, outside /api/v1 (static files: nginx serves them in Phase 8).
+app.include_router(packs.files_router)

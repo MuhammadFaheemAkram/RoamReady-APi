@@ -5,9 +5,11 @@ Base.metadata, which Alembic and the tests need.
 
 from app.models.base import Base
 from app.models.catalog import CatalogState, City, Place
+from app.models.catalog_admin import CatalogAudit, CityPack
 from app.models.device import Device
 from app.models.enums import (
     ActivityKind,
+    AuditAction,
     CatalogStatus,
     ChangeEntity,
     DistanceUnit,
@@ -27,12 +29,15 @@ from app.models.user_settings import UserSettings
 
 __all__ = [
     "ActivityKind",
+    "AuditAction",
     "Base",
+    "CatalogAudit",
     "CatalogState",
     "CatalogStatus",
     "ChangeEntity",
     "ChangeLog",
     "City",
+    "CityPack",
     "Device",
     "DistanceUnit",
     "OperationStatus",

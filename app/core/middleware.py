@@ -63,6 +63,7 @@ PRIVATE_PREFIXES = (
     "/api/v1/settings",
     "/api/v1/auth",
     "/api/v1/invites",  # Phase 4: an invite preview names a private trip
+    "/api/v1/admin",  # Phase 6: editors only, with drafts of changes
 )
 
 

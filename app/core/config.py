@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.5.0"  # the phase: shown in /docs
+    app_version: str = "0.6.0"  # the phase: shown in /docs
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False
@@ -94,6 +94,19 @@ class Settings(BaseSettings):
     # The page the invite link opens. The apps register the roamready://
     # scheme (no universal links: those need a real domain, docs/ROADMAP.md).
     invite_link_base: str = "roamready://invite/"
+
+    # --- Phase 6: offline city packs ------------------------------------------
+    # Where the built packs live (git-ignored). One file per city per content:
+    # lisbon.<hash>.json.gz. Phase 8's nginx serves this folder directly.
+    pack_dir: Path = PROJECT_ROOT / "var" / "packs"
+    # What a pack's URL starts with. Relative = this server. A CDN in front of
+    # it would set e.g. "https://cdn.roamready.app/packs/".
+    pack_url_prefix: str = "/static/packs/"
+    # The manifest changes whenever a pack does: phones may reuse it this long.
+    manifest_max_age_seconds: int = Field(default=60, ge=0)
+    # Old packs stay downloadable this long after a newer one replaces them:
+    # a phone that read the previous manifest can still finish its download.
+    pack_keep_days: int = Field(default=7, ge=1)
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

@@ -135,3 +135,13 @@ class ActivityKind(StrEnum):
     TRIP_DATES_CHANGED = "TRIP_DATES_CHANGED"
     STOP_SCHEDULED = "STOP_SCHEDULED"  # moved to a day, or back to "not scheduled"
     STOP_NOTE_CHANGED = "STOP_NOTE_CHANGED"
+
+
+class AuditAction(StrEnum):
+    """What an editor did to the catalog (Phase 6, app/models/catalog_admin.py)."""
+
+    CITY_UPDATED = "CITY_UPDATED"
+    PLACE_CREATED = "PLACE_CREATED"
+    PLACE_UPDATED = "PLACE_UPDATED"
+    PLACE_RETIRED = "PLACE_RETIRED"
+    PLACE_RESTORED = "PLACE_RESTORED"

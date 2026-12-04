@@ -15,6 +15,9 @@ Demo data for trying the API and the apps.
   4. (Phase 4) a second traveller, friend@roamready.app "Demo Friend" (the
      same password), joins "Lisbon weekend" as an EDITOR, through a real
      invite: log in as each on two phones to try shared trips
+  5. (Phase 6) builds the offline packs, and creates an EDITOR account,
+     editor@roamready.app "Demo Editor" (the same password), for trying
+     the admin catalog in /docs
 
 Step 3 goes through the SAME sync push the apps use, with FIXED ids
 (uuid5 of a name): running the script again replays the same opIds, so
@@ -32,10 +35,11 @@ from app.core.config import PROJECT_ROOT, settings
 from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
 from app.domain.content import load_content
-from app.models import User, UserSettings
+from app.models import User, UserRole, UserSettings
 from app.schemas.sharing import InviteCreate
 from app.schemas.sync import PushRequest
 from app.services.catalog_import import import_content
+from app.services.pack_builder import build_all_packs
 from app.services.sharing_service import SharingService
 from app.services.sync_push import SyncPushService
 from app.services.trip_access import live_membership
@@ -45,6 +49,8 @@ DEMO_NAME = "Demo Traveller"
 DEMO_TIME_ZONE = "Asia/Karachi"
 FRIEND_EMAIL = "friend@roamready.app"
 FRIEND_NAME = "Demo Friend"
+EDITOR_EMAIL = "editor@roamready.app"
+EDITOR_NAME = "Demo Editor"
 
 # A namespace for the demo's stable ids: uuid5(namespace, "trip") is the same UUID on every run.
 DEMO_NAMESPACE = uuid.UUID("6b5c7e0a-3f8e-4d6b-9a51-2f0c4b7d1e90")
@@ -107,9 +113,13 @@ async def seed() -> None:
         result = await import_content(session, content)
         state = "imported" if result.changed else "already current"
         print(f"Catalog: version {result.catalog_version} ({state})")
+        builds = await build_all_packs(session)
+        built = [build.city_id for build in builds if build.built]
+        print(f"Packs built: {', '.join(built) or 'none (all current)'}")
 
     await create_traveller(DEMO_EMAIL, DEMO_NAME)
     await create_traveller(FRIEND_EMAIL, FRIEND_NAME)
+    await create_traveller(EDITOR_EMAIL, EDITOR_NAME, UserRole.EDITOR)
 
     async with SessionLocal() as session:
         user = (await session.scalars(select(User).where(User.email == DEMO_EMAIL))).one()
@@ -137,13 +147,13 @@ async def seed() -> None:
     await engine.dispose()
 
 
-async def create_traveller(email: str, name: str) -> None:
+async def create_traveller(email: str, name: str, role: UserRole = UserRole.TRAVELLER) -> None:
     async with SessionLocal() as session:
         existing = (await session.scalars(select(User).where(User.email == email))).first()
         if existing is not None:
             print(f"{email} already exists.")
             return
-        user = User(email=email, name=name, hashed_password=await hash_password(settings.demo_user_password))
+        user = User(email=email, name=name, role=role, hashed_password=await hash_password(settings.demo_user_password))
         session.add(user)
         await session.flush()
         session.add(UserSettings(user_id=user.id, time_zone=DEMO_TIME_ZONE))

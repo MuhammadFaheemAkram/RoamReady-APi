@@ -51,7 +51,7 @@ async def enqueue(function: str, *args: object, job_id: str, defer_seconds: floa
         await _queue.enqueue_job(function, *args, _job_id=job_id, _defer_by=defer_seconds or None)
         return True
     except (RedisError, OSError) as error:
-        logger.warning("Could not enqueue %s (%s); the push is skipped", job_id, type(error).__name__)
+        logger.warning("Could not enqueue %s (%s); the job is skipped", job_id, type(error).__name__)
         return False
 
 

@@ -213,6 +213,38 @@ def _check_geography(city: CityContent, file_name: str) -> list[str]:
     return problems
 
 
+def city_problems(city: CityContent, source: str) -> list[str]:
+    """
+    Phase 6: the rules beyond the SHAPE (reserved ids, geography), for one
+    city. The admin API checks an edited city with this, so a change made
+    through the API obeys exactly the rules a change made in a file does.
+    """
+    problems = []
+    if city.id in RESERVED_IDS:
+        problems.append(f"{source}: {city.id!r} is a reserved word (an API path), not a city id")
+    for place in city.places:
+        if place.id in RESERVED_IDS:
+            problems.append(f"{source}: {place.id!r} is a reserved word (an API path), not a place id")
+    problems.extend(_check_geography(city, source))
+    return problems
+
+
+def validate_city(data: dict, source: str) -> tuple[CityContent | None, list[str]]:
+    """
+    Phase 6: check one city given as a dict (built from database rows by
+    the admin API): its shape, then city_problems. Returns the city and an
+    empty list, or None and every problem found.
+    """
+    try:
+        city = CityContent.model_validate(data)
+    except ValidationError as error:
+        return None, _describe(error, source)
+    problems = city_problems(city, source)
+    if problems:
+        return None, problems
+    return city, []
+
+
 def load_content(content_dir: Path) -> Content:
     """Read and check every file in content_dir/cities. Raises ContentError listing ALL problems."""
     cities_dir = content_dir / "cities"

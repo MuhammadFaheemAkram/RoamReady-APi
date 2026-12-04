@@ -126,7 +126,7 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters, "
                 "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations, "
-                "trip_members, trip_invites, trip_activity, trip_reminders CASCADE"
+                "trip_members, trip_invites, trip_activity, trip_reminders, city_packs, catalog_audit CASCADE"
             )
         )
 
@@ -288,6 +288,23 @@ async def third_client(client):
     tokens = await login(client, "ali@example.com")
     async with make_client(bearer(tokens)) as logged_in:
         yield logged_in
+
+
+@pytest.fixture
+async def editor_client(client):
+    """Eva, an EDITOR (Phase 6: the admin catalog)."""
+    await create_user("eva@example.com", name="Eva Editor", role=UserRole.EDITOR)
+    tokens = await login(client, "eva@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture(autouse=True)
+def pack_dir(tmp_path, monkeypatch):
+    """Phase 6: every test builds its packs in its own temporary folder, never in var/packs."""
+    folder = tmp_path / "packs"
+    monkeypatch.setattr(settings, "pack_dir", folder)
+    return folder
 
 
 async def import_catalog(content: Content | None = None):

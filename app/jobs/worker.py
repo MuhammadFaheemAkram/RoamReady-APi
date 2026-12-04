@@ -14,7 +14,11 @@ RoamReady's worker runs:
     send_trip_reminders  Phase 5, a CRON job: every 15 minutes, "your
                          trip starts tomorrow" at 18:00 in each trip's city   app/jobs/reminder_jobs.py
 
-Later phases add: the city pack builder (Phase 6), OpenStreetMap imports (Phase 7).
+    build_pack           Phase 6: a city's offline pack, after an editor's change
+    refresh_packs        Phase 6, a CRON job: every hour, build what's missing and
+                         remove old packs                         app/jobs/pack_jobs.py
+
+Phase 7 adds OpenStreetMap imports.
 
 CRON IN ARQ: `cron(function, minute={0, 15, 30, 45})` runs the function
 at those minutes of every hour. Each run has a job id made from its
@@ -37,6 +41,7 @@ from app.core.database import SessionLocal
 from app.core.logging import setup_logging
 from app.core.push import get_sender
 from app.core.queue import redis_settings
+from app.jobs.pack_jobs import build_pack, refresh_packs
 from app.jobs.reminder_jobs import send_trip_reminders
 from app.jobs.trip_jobs import send_trip_activity
 
@@ -61,8 +66,11 @@ async def shutdown(ctx: dict) -> None:
 class WorkerSettings:
     """What `arq app.jobs.worker.WorkerSettings` reads."""
 
-    functions = [send_trip_activity]
-    cron_jobs = [cron(send_trip_reminders, minute={0, 15, 30, 45}, run_at_startup=True)]
+    functions = [send_trip_activity, build_pack]
+    cron_jobs = [
+        cron(send_trip_reminders, minute={0, 15, 30, 45}, run_at_startup=True),
+        cron(refresh_packs, minute=5, run_at_startup=True),
+    ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = redis_settings()

@@ -31,13 +31,21 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - account deletion that hands shared trips to an editor;
 - a second demo traveller shares the Lisbon trip.
 
-**Phase 5 (this version):**
+**Phase 5:**
 - trip dates (calendar days in the CITY's time zone) and a day for each stop, plus notes and "visited at";
 - the route: each leg's distance and an estimated walk;
 - "optimize": a shorter order (nearest neighbour + 2-opt), proposed as ready-to-push moves;
 - "split into days": nearby stops on the same day, the same number each day;
 - "your trip starts tomorrow" at 18:00 in the trip's city (a cron job in the worker);
 - the demo trip is on 12–13 May 2027, planned over two days.
+
+**Phase 6 (this version):**
+- offline city packs: one gzipped file per city (its details and every place, exactly as the API returns them), named by the SHA-256 of its content and cached for a year;
+- a manifest (`/packs/manifest`) that tells a phone which packs changed, with an ETag (a repeat "Sync all" is one 304);
+- packs are rebuilt only when a city's content really changed, by the worker, the import and an hourly cron, and old files are cleaned up after 7 days;
+- an admin API for editors: change cities and places with `If-Match` (no lost updates), the content files' rules, and an audit log; every change rebuilds that city's pack;
+- the import no longer overwrites a city an editor changed (`--force` does), and hands it back to the files once they match;
+- measured: packs are 43 % of the JSON's size; a repeat "Sync all" goes from 9 requests to 1.
 
 ---
 
@@ -160,13 +168,13 @@ FIREBASE_CREDENTIALS_FILE=secrets/firebase-service-account.json
 .venv/bin/uvicorn app.main:app --port 8010
 ```
 
-The worker (Phase 4: trip pushes; Phase 5: trip reminders every 15 minutes), in a second terminal:
+The worker (Phase 4: trip pushes; Phase 5: trip reminders every 15 minutes; Phase 6: pack builds and an hourly pack refresh), in a second terminal:
 
 ```bash
 .venv/bin/arq app.jobs.worker.WorkerSettings
 ```
 
-Open http://127.0.0.1:8010/docs. The demo travellers are `demo@roamready.app` (owns "Lisbon weekend") and `friend@roamready.app` (an editor of it), both with the password `DEMO_USER_PASSWORD` from `.env`.
+Open http://127.0.0.1:8010/docs. The demo travellers are `demo@roamready.app` (owns "Lisbon weekend") and `friend@roamready.app` (an editor of it), and `editor@roamready.app` is a catalog editor (Phase 6, the admin API), all with the password `DEMO_USER_PASSWORD` from `.env`. The seed also builds the city packs into `var/packs/` (gitignored).
 
 Check the Firebase key (a dry run that sends nothing), or send one real push to a phone:
 
@@ -202,9 +210,21 @@ Measure the spatial and trigram indexes on 1M generated places (uses the TEST da
 .venv/bin/python -m scripts.measure_geo
 ```
 
+Measure the packs and "Sync all" before vs after (Phase 6; reads the running API on 8010, writes nothing):
+
+```bash
+.venv/bin/python -m scripts.measure_packs
+```
+
+Import the files over cities an editor changed (Phase 6; without it, those cities are skipped):
+
+```bash
+.venv/bin/python -m scripts.import_content --force
+```
+
 ---
 
-## API (Phases 1–5)
+## API (Phases 1–6)
 
 All under `/api/v1`.
 
@@ -272,6 +292,28 @@ POST /api/v1/me/sync/push
 → {"results": [{"opId": "6f1c…", "status": "APPLIED"}, {"opId": "a83d…", "status": "APPLIED"}]}
 ```
 
+**Offline city packs (Phase 6, public):**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | `/packs/manifest` | `{format, packs: [{cityId, cityName, version, sha256, url, bytes, gzipBytes, placeCount, builtAt}]}`; ETag + 304, `max-age=60` |
+| GET | `/packs/{cityId}` | 302 to the city's current pack file (503 `PACK_NOT_READY` + `Retry-After` before its first build) |
+| GET | `/static/packs/{file}` | outside `/api/v1`: the gzipped pack, `Cache-Control: public, max-age=31536000, immutable` |
+
+A pack is `{"format": 1, "city": <GET /cities/{id}>, "places": <GET /cities/{id}/places>}`. The app compares each `sha256` with the pack it holds, downloads only the different ones, gunzips, and checks the SHA-256 of the JSON before saving it.
+
+**Catalog admin (Phase 6, role EDITOR or ADMIN; travellers get 403):**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | `/admin/cities` | every city, retired ones too, with `version`, `editedAt` and its current `pack` |
+| GET / PATCH | `/admin/cities/{id}` | `ETag` on GET; PATCH needs `If-Match` (428 without, 412 if stale): name, country, description, imageUrl, travelTips, timeZone, latitude, longitude, bounds |
+| GET / POST | `/admin/cities/{id}/places` | all its places (retired ones too) / add one (201; 409 `PLACE_ID_TAKEN`) |
+| GET / PATCH | `/admin/places/{id}` | `ETag` / `If-Match`; any field, and `status` ACTIVE ↔ RETIRED (409 `LAST_PLACE`) |
+| GET | `/admin/audit` | `?cityId=&before=&limit=30` → newest first: who, what, `changes` `{field: {from, to}}`, the city's version |
+
+Every change is checked with the content files' rules (422 `CONTENT_RULES` with an `errors` list), bumps the city's version and the catalog version, writes one audit row, and queues that city's pack build. Sending the values a row already has changes nothing.
+
 Nearby, locate and search answer with `Cache-Control: private, max-age=60` (they depend on where you are) and share a limit of 120 requests a minute per IP address (429 with `Retry-After` beyond it).
 
 Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
@@ -293,7 +335,7 @@ roamready-api/
 │   │   ├── router.py            all /api/v1 routers + their documented errors
 │   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
 │   │                            trips (reads), sync (push, pull), sharing (Phase 4),
-│   │                            planning (Phase 5), health
+│   │                            planning (Phase 5), packs + admin_catalog (Phase 6), health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py),
 │   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4)
@@ -304,20 +346,25 @@ roamready-api/
 │   │   ├── activity.py          the words of trip activity and pushes (pure)
 │   │   ├── trip_days.py         dates and "today" in the city's clock (Phase 5)
 │   │   ├── route_planning.py    distances, walking estimate, 2-opt, split-days (Phase 5)
-│   │   └── reorder.py           the fewest MOVE_STOPs for a new order (Phase 5)
-│   ├── jobs/                    the arq worker: trip pushes (Phase 4), trip reminders (Phase 5, cron)
+│   │   ├── reorder.py           the fewest MOVE_STOPs for a new order (Phase 5)
+│   │   └── packs.py             canonical JSON, SHA-256, reproducible gzip, file names (Phase 6)
+│   ├── jobs/                    the arq worker: trip pushes (Phase 4), trip reminders (Phase 5, cron),
+│   │                            pack builds + the hourly refresh (Phase 6)
 │   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type;
 │   │                            trip.py + sync.py = your data, the change log and its triggers;
-│   │                            sharing.py = members, invites, activity
+│   │                            sharing.py = members, invites, activity;
+│   │                            catalog_admin.py = city packs and the audit log (Phase 6)
 │   ├── repositories/            queries for users, refresh tokens, devices
 │   ├── schemas/                 request/response shapes (camelCase JSON)
 │   └── services/                auth, account, devices, catalog reads, catalog import,
 │                                geo (nearby, locate), search, trips, sync_push, sync_pull,
 │                                trip_access (THE permission check), sharing, trip_notify,
-│                                push_delivery, planning (Phase 5)
+│                                push_delivery, planning (Phase 5), pack_builder,
+│                                pack_service, catalog_admin (Phase 6)
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
-├── scripts/                     import_content, seed_demo_data, measure_geo, check_fcm
+├── scripts/                     import_content, seed_demo_data, measure_geo, measure_packs, check_fcm
+├── var/packs/                   the built city packs (gitignored; nginx serves them in Phase 8)
 ├── tests/                       pytest, against a real PostgreSQL + PostGIS test database
 └── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
@@ -467,6 +514,27 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | `visitedAt` from the phone, clamped to now | Offline-first: ticked at 10:15, pushed at 20:00; a wrong clock can't write the future |
 | The operation hash leaves out nulls | Old operations' retries still match after an optional field was added |
 
+## Design Decisions (Phase 6)
+
+| Decision | Why |
+| --- | --- |
+| One pack per city, the API's own JSON inside | Phones download only the cities they want; the apps parse it with the DTOs they already have |
+| The file name holds the SHA-256 of the content | A new content is a new URL, so the file can be cached for a year (`immutable`) and never needs invalidating |
+| Canonical JSON (sorted keys, no spaces) and gzip with `mtime=0` | The same data gives the same bytes: a rebuild never makes phones download again |
+| The hash is of the JSON, not the gzip file | The phone checks what it will store, whatever compression a future build uses |
+| No lock around building: temp file + `os.replace`, `ON CONFLICT DO NOTHING` | Two builders produce identical bytes; the rename is atomic; running twice is only wasted work |
+| One `REPEATABLE READ` snapshot for the city and its places | A pack can never mix an edit's new city with its old places |
+| The manifest: an ETag from its content, `max-age=60` | A repeat sync is one 304; a minute is the longest a phone waits for an edit |
+| Replaced packs kept 7 days; an unreferenced file needs 1 hour before deletion | A phone mid-download still finishes; a file written just before its row is committed isn't deleted |
+| A 302 from `/packs/{cityId}` to the file, with a short max-age | A stable link for humans and tools; the file itself stays immutable |
+| Admin edits need `If-Match` (428 / 412) | Two editors can't silently overwrite each other (optimistic concurrency: no locks held while someone types) |
+| The import's advisory lock is the "one catalog writer" lock | An edit and an import never interleave their version numbers |
+| Each edit is checked with the content files' rules | A place can't land 400 km away through the API any more than through YAML |
+| Version bump + audit row in the edit's transaction, the build queued after the commit | No audit gap; the worker never builds from data that isn't committed |
+| The import skips edited cities; `--force` overwrites; matching files hand them back | A deploy never silently undoes an editor's fix, and copying the fix into the YAML ends the exception |
+| Retiring places, never deleting them | Saved places and trip stops keep pointing at a real row; it can be restored |
+| An hourly `refresh_packs` cron | Catches a build lost while Redis or the worker was down |
+
 ---
 
 ## Exercises
@@ -487,3 +555,7 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 14. (Phase 5) As the demo traveller, call `POST /me/trips/{id}/optimize` on "Lisbon weekend", then `split-days`. Push the proposed operations (add an `opId` to each) and call `split-days` again. Why does it now propose nothing?
 15. (Phase 5) In `route_planning.optimize_order`, return `nearest_neighbour(matrix, start)` without 2-opt and run `pytest tests/test_route_planning.py`. Which property fails first, and on what kind of input?
 16. (Phase 5) Make a Tokyo trip that starts tomorrow (in Tokyo). At what UTC time will the worker send its reminder? Check with `reminder_instant` in a Python shell, then watch the worker's log.
+17. (Phase 6) Build the packs twice (`scripts.import_content`), then `shasum var/packs/*`. Now remove `mtime=0` from `app/domain/packs.py::compress`, wait a second and build again. What happens to the file names, and why would every phone notice?
+18. (Phase 6) As `editor@roamready.app`, `GET /admin/places/belem-tower`, then PATCH its rating twice with the SAME `If-Match`. Read the 412 and explain what the app should do next. Then check `GET /packs/manifest` with the old ETag.
+19. (Phase 6) Edit Lisbon through the admin API, then run `scripts.import_content`. Copy the edit into `content/cities/lisbon.yaml` and run it again. What do the two runs print, and why is the second one not a new version?
+20. (Phase 6) Run `scripts.measure_packs`. With ETags, why does "before" already get the repeat sync down to 0 bytes, and what do packs still win? Work out both columns for 300 cities.

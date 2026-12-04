@@ -25,13 +25,22 @@
   - concurrency tests: two editors offline pushing at once, removal vs edit.
 
   289 tests. The RoamReady Firebase files are still to come (see the Phase 4 summary). See [PHASE_4_SUMMARY.md](PHASE_4_SUMMARY.md).
-- **Phase 5 committed** (2026-12-04):
+- **Phase 5 committed** (`5eb2ccf`, 2026-12-04):
   - trip dates in the city's calendar, stop days, notes, `visitedAt`; shortening a trip unschedules the stops past its end;
   - `/route`, `/optimize` (nearest neighbour + 2-opt, the fewest MOVE_STOPs) and `/split-days` (route first, cluster second), all as proposals the app pushes;
   - the trip-start reminder: an arq cron every 15 minutes, 18:00 in the city, claimed once per start date;
   - Hypothesis properties for the algorithms, with a brute-force check on small trips.
 
   362 tests. See [PHASE_5_SUMMARY.md](PHASE_5_SUMMARY.md).
+- **Phase 6 built, awaiting review** (2026-12-04):
+  - offline city packs: canonical JSON → SHA-256 → reproducible gzip → `var/packs/<city>.<hash16>.json.gz`, built only when the city's content version (or the pack format) is new; no lock needed;
+  - `/packs/manifest` (content ETag, 304, `max-age=60`), `/packs/{cityId}` (302) and immutable pack files;
+  - the admin catalog for EDITOR/ADMIN: `If-Match` (428/412), the content files' rules, version bumps, an audit log, a pack build queued after each commit;
+  - the import skips cities an editor changed (`--force` overwrites) and hands them back once the files match;
+  - the worker: `build_pack` jobs and an hourly `refresh_packs` cron (catches missed builds, removes packs replaced 7+ days ago);
+  - measured (`scripts/measure_packs.py`): packs are 43 % of the JSON; a repeat "Sync all" goes from 9 requests to 1 (304); one changed city: 2 requests.
+
+  396 tests. See [PHASE_6_SUMMARY.md](PHASE_6_SUMMARY.md).
 
 ---
 

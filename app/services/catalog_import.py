@@ -39,6 +39,18 @@ A place removed from the files becomes RETIRED (app/models/enums.py):
 hidden from the catalog, kept for the trips that point at it (Phase 3).
 If it comes back to the files later, it becomes ACTIVE again.
 
+PHASE 6: CITIES AN EDITOR HAS CHANGED
+Editors can now change the catalog through the admin API
+(app/services/catalog_admin.py). Such a city has `edited_at` set: the
+database has changes the file doesn't. Overwriting it from the file on the
+next deploy would silently undo the editor's work, so the import SKIPS it
+(result.skipped_cities, printed by the script). `force=True`
+(`import_content --force`) gives the file control again: the city is
+written from the file and `edited_at` goes back to NULL. And when an
+edited city matches its file EXACTLY again (the edit was copied into the
+YAML, or reverted), the import clears `edited_at` by itself
+(result.released_cities): there is no editor's change left to protect.
+
 WHY PER-CITY VERSIONS?
 An editor fixes one typo in Rome. With ONE catalog version, every phone
 would think everything changed and re-download all 8 cities. With a version
@@ -73,6 +85,9 @@ class ImportResult:
     updated_cities: list[str] = field(default_factory=list)
     retired_cities: list[str] = field(default_factory=list)
     retired_places: list[str] = field(default_factory=list)
+    skipped_cities: list[str] = field(default_factory=list)  # Phase 6: changed by an editor
+    # Phase 6: edited cities that match their file again (edited_at cleared, no new version)
+    released_cities: list[str] = field(default_factory=list)
 
 
 def _city_values(city: CityContent, version: int) -> dict:
@@ -94,6 +109,7 @@ def _city_values(city: CityContent, version: int) -> dict:
         "status": CatalogStatus.ACTIVE,
         "content_hash": city.content_hash(),
         "content_version": version,
+        "edited_at": None,  # the file is in charge of this city again
     }
 
 
@@ -136,7 +152,7 @@ async def _upsert(db: AsyncSession, model, rows: list[dict]) -> None:
     await db.execute(statement.on_conflict_do_update(index_elements=["id"], set_=columns_to_update))
 
 
-async def import_content(db: AsyncSession, content: Content) -> ImportResult:
+async def import_content(db: AsyncSession, content: Content, force: bool = False) -> ImportResult:
     """Write `content` into the database (see the module docstring). Commits."""
     await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": IMPORT_LOCK_KEY})
 
@@ -160,7 +176,18 @@ async def import_content(db: AsyncSession, content: Content) -> ImportResult:
         new_hash = city.content_hash()
 
         if stored is not None and stored.content_hash == new_hash and stored.status == CatalogStatus.ACTIVE:
+            if stored.edited_at is not None:
+                # An editor changed this city, but the database now matches
+                # the file exactly: the edit was reverted, or (the usual
+                # workflow) someone copied it into the YAML. Nothing is left
+                # to protect, so the file is in charge again. Same content:
+                # no new version, no new pack.
+                await db.execute(update(City).where(City.id == city.id).values(edited_at=None))
+                result.released_cities.append(city.id)
             continue  # exactly as in the database: nothing to do
+        if stored is not None and stored.edited_at is not None and not force:
+            result.skipped_cities.append(city.id)  # an editor's changes win (see the module docstring)
+            continue
 
         if stored is None:
             version = 1
@@ -202,9 +229,17 @@ async def import_content(db: AsyncSession, content: Content) -> ImportResult:
         result.retired_places.extend(retired.all())
         result.retired_cities.append(city_id)
 
+    if result.skipped_cities:
+        logger.warning(
+            "Skipped %s: changed through the admin API since. Run import_content --force to overwrite them.",
+            result.skipped_cities,
+        )
     result.changed = bool(result.added_cities or result.updated_cities or result.retired_cities)
     if not result.changed:
-        await db.rollback()  # releases the lock; nothing was written
+        if result.released_cities:
+            await db.commit()  # only edited_at was cleared: no new catalog version
+        else:
+            await db.rollback()  # releases the lock; nothing was written
         return result
 
     state.version = state.version + 1

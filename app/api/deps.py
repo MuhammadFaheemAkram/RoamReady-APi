@@ -35,12 +35,14 @@ from app.models import User, UserRole
 from app.repositories import UserRepository
 from app.services import (
     AuthService,
+    CatalogAdminService,
     CatalogService,
     DeviceService,
     GeoService,
     MeService,
     SearchService,
     SettingsService,
+    PackService,
     PlanningService,
     SharingService,
     SyncPullService,
@@ -164,6 +166,14 @@ async def get_sharing_service(db: DbSession, user: CurrentUser) -> SharingServic
     return SharingService(db, user)
 
 
+async def get_catalog_admin_service(db: DbSession, user: CurrentUser) -> CatalogAdminService:
+    return CatalogAdminService(db, user)
+
+
+async def get_pack_service(db: DbSession) -> PackService:
+    return PackService(db)
+
+
 async def get_planning_service(db: DbSession, user: CurrentUser) -> PlanningService:
     return PlanningService(db, user)
 
@@ -192,3 +202,5 @@ SyncPushServiceDep = Annotated[SyncPushService, Depends(get_sync_push_service)]
 SyncPullServiceDep = Annotated[SyncPullService, Depends(get_sync_pull_service)]
 SharingServiceDep = Annotated[SharingService, Depends(get_sharing_service)]
 PlanningServiceDep = Annotated[PlanningService, Depends(get_planning_service)]
+PackServiceDep = Annotated[PackService, Depends(get_pack_service)]
+CatalogAdminServiceDep = Annotated[CatalogAdminService, Depends(get_catalog_admin_service)]

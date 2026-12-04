@@ -266,3 +266,58 @@ Offline-first apps know WHEN something happened ("ticked at 10:15"); the server 
 
 ### Changing an idempotency hash safely
 A new optional field changed `model_dump()`, so a pre-upgrade operation's retry would no longer match its stored hash (`OP_ID_REUSED`). Hashing with `exclude_none=True` keeps old operations' hashes identical.
+
+## Phase 6: Offline City Packs and the Admin Catalog
+
+### Content addressing
+- Name a file after the hash of its content: `lisbon.3f9c0a1b2c3d4e5f.json.gz`. A new content is a new name, so an old name can never mean new bytes.
+- That's what makes `Cache-Control: immutable` safe: a phone or CDN caches the file for a year and never asks again. Nothing to invalidate, ever.
+- Kotlin: like Gradle's build cache keys, or a hashed asset name in a web build (`app.3f9c.js`).
+
+### Same data, same bytes
+- JSON: `sort_keys=True`, `separators=(",", ":")`, `ensure_ascii=False`, and the rows in a fixed order.
+- gzip stores a modification time in its header: `gzip.compress(data, mtime=0)` makes the output reproducible.
+- Nothing time-dependent inside the document (`builtAt` goes in the manifest).
+- If any of this varied, every rebuild would look like a new pack and every phone would download again.
+
+### Hash what the client keeps
+The SHA-256 is of the JSON, not the gzip file. The phone gunzips, hashes, compares with the manifest, and only then saves: a check of exactly what it will store, whatever compression a future build uses.
+
+### Idempotent builders need no lock
+- Two builders of the same city read the same data and write the same bytes under the same name.
+- Write to a temp file in the same folder, then `os.replace` (an atomic rename): readers see no file or the whole file.
+- Insert the row with `ON CONFLICT DO NOTHING`. Running twice is wasted work, never a wrong result.
+- Cleanup has to respect the order "file first, row second": a file nobody points at gets an hour before deletion.
+
+### A consistent read
+`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY` as the transaction's first statement: the city and its places come from one snapshot, so an edit committing in between can't give a pack with a new city and old places.
+
+### DISTINCT ON
+`SELECT DISTINCT ON (city_id) ... ORDER BY city_id, version DESC`: the first row of each group, in one query. PostgreSQL only. In SQLAlchemy 2.1: `select(...).ext(distinct_on(...))`.
+
+### Two caching speeds
+- The manifest: short `max-age=60` + an ETag from its content. A repeat sync is one 304.
+- The packs: a year, `immutable`. The short-lived thing points at the long-lived things.
+- Same pattern as an HTML page (short) loading hashed JS bundles (forever).
+
+### Optimistic concurrency with If-Match
+- GET gives an `ETag` (a hash of the row's editable fields); PATCH must send it back in `If-Match`.
+- No header: 428 Precondition Required (don't let clients skip the check). Stale: 412 Precondition Failed (reload, look, retry).
+- No lock is held while an editor types for ten minutes; the check-and-write happens under a row lock in one transaction.
+- Per-row ETags: an edit to Belém Tower doesn't block an editor working on Lisbon's description.
+
+### One rulebook, two entry points
+The admin API validates an edit with the SAME rules as the content files (`validate_city`): build the city as the files would describe it, then check it. A place 400 km from its city is rejected however it arrives.
+
+### Audit in the same transaction, side effects after the commit
+- The version bump, the catalog version and the audit row commit together: no edit without its history.
+- The pack build is queued AFTER the commit: the worker must never read data that may still roll back. If Redis is down, the hourly cron catches up.
+
+### Two sources of truth, made explicit
+- The YAML files bootstrap the catalog; editors change it live. `edited_at` marks "the database knows better".
+- The import skips such cities (and says so), `--force` overwrites them, and when the files match again (the fix was copied into the YAML) the city goes back to the files by itself.
+
+### Measure honestly
+- vs the apps today (everything again, every time): 13.3 KB → 0 bytes on a repeat sync.
+- vs gzipped JSON + the ETags we already had: the bytes are close at 8 cities. The real wins are requests (9 → 1), one consistent file per city to store offline, and URLs a CDN can cache forever.
+- Say which baseline you're comparing with.
