@@ -16,7 +16,7 @@
 - **Phase 1 committed** (`1996e01`, 2026-12-04): PostGIS; accounts, devices, settings; the merged catalog (8 cities, 29 places) with per-city versions, ETags and 304s. See [PHASE_1_SUMMARY.md](PHASE_1_SUMMARY.md).
 - **Phase 2 committed** (`01884dc`, 2026-12-04): city bounds; nearby, locate, trigram search with a near-me bonus; measured at 1M places; Hypothesis property tests. See [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md).
 - **Phase 3 committed** (`719dd73`, 2026-12-04): saved places, trips and stops; idempotent sync push with trip locks; a pull cursor below `xmin`. See [PHASE_3_SUMMARY.md](PHASE_3_SUMMARY.md).
-- **Phase 4 committed** (2026-12-04):
+- **Phase 4 committed** (`2b94e4d`, 2026-12-04):
   - shared trips: members with roles, invite links stored as hashes, hand-over, remove, leave;
   - one `TripAccess` check for every route and sync operation (a sweep test of every route × role);
   - the pull delivers shared trips, member changes, a whole trip on join and its removal on leave;
@@ -25,6 +25,13 @@
   - concurrency tests: two editors offline pushing at once, removal vs edit.
 
   289 tests. The RoamReady Firebase files are still to come (see the Phase 4 summary). See [PHASE_4_SUMMARY.md](PHASE_4_SUMMARY.md).
+- **Phase 5 committed** (2026-12-04):
+  - trip dates in the city's calendar, stop days, notes, `visitedAt`; shortening a trip unschedules the stops past its end;
+  - `/route`, `/optimize` (nearest neighbour + 2-opt, the fewest MOVE_STOPs) and `/split-days` (route first, cluster second), all as proposals the app pushes;
+  - the trip-start reminder: an arq cron every 15 minutes, 18:00 in the city, claimed once per start date;
+  - Hypothesis properties for the algorithms, with a brute-force check on small trips.
+
+  362 tests. See [PHASE_5_SUMMARY.md](PHASE_5_SUMMARY.md).
 
 ---
 

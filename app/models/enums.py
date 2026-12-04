@@ -131,3 +131,7 @@ class ActivityKind(StrEnum):
     MEMBER_REMOVED = "MEMBER_REMOVED"
     ROLE_CHANGED = "ROLE_CHANGED"
     OWNER_CHANGED = "OWNER_CHANGED"
+    # Phase 5: trip planning.
+    TRIP_DATES_CHANGED = "TRIP_DATES_CHANGED"
+    STOP_SCHEDULED = "STOP_SCHEDULED"  # moved to a day, or back to "not scheduled"
+    STOP_NOTE_CHANGED = "STOP_NOTE_CHANGED"

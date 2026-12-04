@@ -217,3 +217,52 @@ Our sessions don't flush before queries. A query right after changing objects in
 ### New enum values in a migration
 `ALTER TYPE ... ADD VALUE` can't be USED in the same transaction. Run it in `autocommit_block()`. Dropping a value means rebuilding the type.
 
+
+## Phase 5: Trip Planning
+
+### Dates vs instants
+- "12 May" in Lisbon is a calendar DATE, not a point in time. Store a `DATE`; a UTC timestamp shows a different day on phones in other zones.
+- The zone is only needed for "what's today?", and it's the CITY's zone (`ZoneInfo(city.time_zone)`), not the traveller's.
+- Kotlin: `LocalDate` for the trip, `ZonedDateTime.now(ZoneId.of(...))` for today.
+
+### Relative days
+`day_index` (1, 2, 3) instead of a date per stop: moving the trip a week changes one row, and every stop keeps its day.
+
+### Server-derived changes sync like any other
+Shortening a trip clears `day_index` past the new end, in the same transaction. The change_log trigger logs those stops, so phones get them without any special code.
+
+### Propose, don't apply
+- `/optimize` and `/split-days` return push operations (minus `opId`).
+- The app applies them through `/me/sync/push`: same checks, locks, history, notifications, offline outbox, and Undo.
+- Read-only endpoints that need EDIT: a viewer couldn't apply the result, so say 403 up front.
+
+### TSP, cut to size
+- Visiting n stops in the shortest order is NP-hard (n! orders).
+- Nearest neighbour: greedy, O(n²), ~20-25 % too long.
+- 2-opt: reverse a segment when the two legs at its ends get shorter; repeat until nothing helps. Removes every crossing. Fixed start = never move position 0; open end = the last stop has no next leg.
+- Run 2-opt on BOTH nearest neighbour and the user's own order, keep the shorter: never propose something worse than what they have.
+
+### Route first, cluster second
+One good route through everything, cut into balanced consecutive pieces. Consecutive stops on a short route are neighbours, so each piece is a neighbourhood, already in walking order.
+
+### The fewest moves = the longest increasing subsequence
+- Read the current sort keys in the PROPOSED order. The longest increasing run can keep its keys; everyone else gets a key in the gap between kept neighbours.
+- Like DiffUtil computing moves instead of `notifyDataSetChanged()`.
+- Many keys in one gap: bisect (middle first), so keys grow with log(n), not n.
+
+### Testing heuristics
+- You can't assert "optimal". Assert invariants: a permutation, the start first, never worse than the input, and no improving 2-opt move left.
+- For small n, compare with brute force (7 stops = 720 orders).
+- Add a timing bound when the code runs on the event loop.
+
+### Cron that sends exactly once
+- Don't schedule a job per trip (dates change, jobs go stale). Run every 15 minutes (half-hour zones exist) and ask "who is due now, in their city?".
+- Narrow the scan with an indexed date range: tomorrow-somewhere is between UTC today and UTC today + 2.
+- Claim with `INSERT ... ON CONFLICT DO NOTHING RETURNING`: two workers, one push. Key the claim by start date, so new dates remind again.
+- Bookkeeping lives in its own table: a column on `trips` would fire the sync trigger and make every phone pull.
+
+### Client timestamps
+Offline-first apps know WHEN something happened ("ticked at 10:15"); the server only knows when it heard. Accept the client's time, but clamp it to now.
+
+### Changing an idempotency hash safely
+A new optional field changed `model_dump()`, so a pre-upgrade operation's retry would no longer match its stored hash (`OP_ID_REUSED`). Hashing with `exclude_none=True` keeps old operations' hashes identical.

@@ -6,7 +6,7 @@ New feature later? Add its router file and one include_router line here.
 from fastapi import APIRouter
 
 from app.api.openapi_errors import errors
-from app.api.routes import auth, catalog, geo, me, search, settings, sharing, sync, trips
+from app.api.routes import auth, catalog, geo, me, planning, search, settings, sharing, sync, trips
 
 api_router = APIRouter()
 
@@ -24,6 +24,7 @@ api_router.include_router(settings.router, responses=TRAVELLER)
 api_router.include_router(trips.router, responses=TRAVELLER)
 api_router.include_router(sync.router, responses=TRAVELLER)
 api_router.include_router(sharing.router, responses=TRAVELLER)
+api_router.include_router(planning.router, responses=TRAVELLER)
 # geo BEFORE catalog: /cities/locate must not be read as /cities/{city_id}
 # with city_id = "locate" (app/api/routes/geo.py).
 api_router.include_router(geo.router, responses=PUBLIC)

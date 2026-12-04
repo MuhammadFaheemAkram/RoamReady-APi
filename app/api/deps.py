@@ -41,6 +41,7 @@ from app.services import (
     MeService,
     SearchService,
     SettingsService,
+    PlanningService,
     SharingService,
     SyncPullService,
     SyncPushService,
@@ -163,6 +164,10 @@ async def get_sharing_service(db: DbSession, user: CurrentUser) -> SharingServic
     return SharingService(db, user)
 
 
+async def get_planning_service(db: DbSession, user: CurrentUser) -> PlanningService:
+    return PlanningService(db, user)
+
+
 async def geo_rate_limit(request: Request, db: DbSession) -> None:
     """
     Phase 2: nearby, locate and search share one budget per IP address
@@ -186,3 +191,4 @@ TripServiceDep = Annotated[TripService, Depends(get_trip_service)]
 SyncPushServiceDep = Annotated[SyncPushService, Depends(get_sync_push_service)]
 SyncPullServiceDep = Annotated[SyncPullService, Depends(get_sync_pull_service)]
 SharingServiceDep = Annotated[SharingService, Depends(get_sharing_service)]
+PlanningServiceDep = Annotated[PlanningService, Depends(get_planning_service)]

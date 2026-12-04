@@ -171,3 +171,24 @@ def keys_for(count: int) -> list[str]:
         keys.append(key)
         previous = key
     return keys
+
+
+def keys_between(before: str | None, after: str | None, count: int) -> list[str]:
+    """
+    `count` increasing keys, all strictly between `before` and `after`
+    (None = the start / the end). Phase 5: the optimizer moves a RUN of
+    stops into one gap.
+
+    WHY NOT key_between() IN A LOOP? Each new key would land between the
+    previous one and `after`: the gap halves every time, and the keys grow
+    by about one digit every 6 stops. Instead, BISECT: the middle stop gets
+    the middle key, then each half is filled the same way. The keys grow
+    with log2(count) halvings (about 7 for 100 stops), not with count.
+    """
+    if count <= 0:
+        return []
+    middle = count // 2
+    middle_key = key_between(before, after)
+    left = keys_between(before, middle_key, middle)
+    right = keys_between(middle_key, after, count - middle - 1)
+    return left + [middle_key] + right

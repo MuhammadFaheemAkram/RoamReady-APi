@@ -23,14 +23,26 @@ phones pull the result.)
 push: that's a bug in the app. A rule the server enforces ("that place
 isn't in Lisbon") REJECTS just that one operation (PushResult.reason), and
 the rest go on.
+
+PHASE 5 adds three operations (and an optional field):
+
+    SET_TRIP_DATES     {"tripId", "startDate": "2027-05-12", "endDate": "2027-05-14"}   (both null: no dates)
+    SET_STOP_DAY       {"stopId", "dayIndex": 2}                                       (null: not scheduled)
+    SET_STOP_NOTE      {"stopId", "note": "Book tickets online"}                       (null or "": no note)
+    SET_STOP_VISITED   + optional "visitedAt": when the traveller ticked it, offline
+
+/optimize and /split-days answer with ready-made MOVE_STOP / SET_STOP_DAY
+operations (without opIds): the app adds an opId to each and pushes them.
 """
 
 import uuid
+from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import AfterValidator, Field, StringConstraints
+from pydantic import AfterValidator, Field, StringConstraints, model_validator
 
 from app.domain.fractional_index import MAX_KEY_LENGTH, is_valid_key
+from app.domain.trip_days import MAX_TRIP_DAYS, TripStatus
 from app.models.enums import OperationStatus, PlaceCategory, TripRole
 from app.schemas.common import CamelModel, UtcDateTime
 
@@ -39,6 +51,10 @@ MAX_OPERATIONS_PER_PUSH = 100
 PlaceId = Annotated[str, StringConstraints(min_length=1, max_length=80)]
 CityId = Annotated[str, StringConstraints(min_length=1, max_length=60)]
 TripTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+DayIndex = Annotated[int, Field(ge=1, le=MAX_TRIP_DAYS, examples=[2])]
+StopNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
+# A sanity range: a typo like year 20027 is an app bug (422), not a trip.
+TripDate = Annotated[date, Field(ge=date(2000, 1, 1), le=date(2100, 12, 31), examples=["2027-05-12"])]
 
 
 def _check_sort_key(value: str) -> str:
@@ -103,11 +119,63 @@ class SetStopVisitedOp(OperationBase):
     type: Literal["SET_STOP_VISITED"]
     stop_id: uuid.UUID
     visited: bool
+    visited_at: datetime | None = Field(
+        default=None,
+        description="Phase 5, optional: when the traveller ticked it (the phone's clock, with an offset). "
+        "Ticked offline at 10:00 and pushed at 20:00 is still 'visited at 10:00'. Left out: the push's "
+        "time. A time in the future is taken as now.",
+    )
+
+    @model_validator(mode="after")
+    def needs_offset(self):
+        if self.visited_at is not None and self.visited_at.tzinfo is None:
+            raise ValueError("visitedAt needs a time zone offset (e.g. 2027-05-12T10:15:00Z)")
+        return self
 
 
 class RemoveStopOp(OperationBase):
     type: Literal["REMOVE_STOP"]
     stop_id: uuid.UUID
+
+
+class SetTripDatesOp(OperationBase):
+    """
+    Calendar dates in the trip's CITY (app/domain/trip_days.py): "12 to 14
+    May" in Lisbon. Both or neither (null + null removes the dates).
+
+    Shape errors are 422 (an app bug): one date without the other, the
+    end before the start. A trip longer than 30 days is a RULE: REJECTED
+    with TRIP_TOO_LONG, like any other rule.
+    """
+
+    type: Literal["SET_TRIP_DATES"]
+    trip_id: uuid.UUID
+    start_date: TripDate | None
+    end_date: TripDate | None
+
+    @model_validator(mode="after")
+    def both_or_neither(self):
+        if (self.start_date is None) != (self.end_date is None):
+            raise ValueError("send both startDate and endDate, or both null to remove the dates")
+        if self.start_date is not None and self.end_date < self.start_date:
+            raise ValueError("endDate is before startDate")
+        return self
+
+
+class SetStopDayOp(OperationBase):
+    """Which day of the trip (1 = the first). null: back to "not scheduled". The trip needs dates."""
+
+    type: Literal["SET_STOP_DAY"]
+    stop_id: uuid.UUID
+    day_index: DayIndex | None
+
+
+class SetStopNoteOp(OperationBase):
+    """A short note on a stop ("Book tickets online"). null or "" (after trimming) removes it."""
+
+    type: Literal["SET_STOP_NOTE"]
+    stop_id: uuid.UUID
+    note: StopNote | None
 
 
 Operation = Annotated[
@@ -119,7 +187,10 @@ Operation = Annotated[
     | AddStopOp
     | MoveStopOp
     | SetStopVisitedOp
-    | RemoveStopOp,
+    | RemoveStopOp
+    | SetTripDatesOp
+    | SetStopDayOp
+    | SetStopNoteOp,
     Field(discriminator="type"),
 ]
 
@@ -177,6 +248,11 @@ class TripRecord(CamelModel):
         description="YOUR role in this trip (Phase 4): OWNER, EDITOR or VIEWER. The app shows edit "
         "controls only for OWNER / EDITOR, and Share / members management only for OWNER."
     )
+    start_date: date | None = Field(
+        description="Phase 5: the first day, a calendar date in the CITY's time zone (the city's timeZone). "
+        "null: no dates yet."
+    )
+    end_date: date | None = Field(description="The last day (included). Both dates or neither.")
     created_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -186,6 +262,12 @@ class StopRecord(PlaceSnapshot):
     trip_id: uuid.UUID
     sort_key: str = Field(description="Order the stops by sortKey, then id: byte order (\"B\" < \"a\").")
     visited: bool
+    visited_at: UtcDateTime | None = Field(description="Phase 5: when it was ticked. null when not visited.")
+    day_index: int | None = Field(
+        description="Phase 5: which day of the trip (1 = the first). null: not scheduled. A day's stops "
+        "are the trip's stops with that dayIndex, in the trip's order."
+    )
+    note: str | None = Field(description="Phase 5: the travellers' note on this stop.")
     added_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -237,12 +319,25 @@ class PullResponse(CamelModel):
 # ------------------------------------------------------------- REST reads
 
 
-class TripSummary(TripRecord):
+class TripTiming(CamelModel):
+    """
+    Phase 5, computed at READ time from the dates and the CITY's clock. Not
+    in the pull's TripRecord: it changes at midnight in the city without
+    any edit, so a synced copy would go stale. The apps compute the same
+    from startDate / endDate and the city's timeZone when offline.
+    """
+
+    status: TripStatus = Field(description="NO_DATES, UPCOMING, ONGOING or FINISHED, today in the city.")
+    day_count: int | None = Field(description="How many days (null without dates).")
+    current_day: int | None = Field(description="Today's day of the trip in the city (1 = the first), if ONGOING.")
+
+
+class TripSummary(TripRecord, TripTiming):
     stop_count: int
     visited_count: int
     member_count: int = Field(description="1 = not shared (just you).")
 
 
-class TripDetail(TripRecord):
+class TripDetail(TripRecord, TripTiming):
     stops: list[StopRecord] = Field(description="In order.")
     members: list[MemberRecord] = Field(description="The owner first, then by joining date.")

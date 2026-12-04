@@ -126,7 +126,7 @@ async def clean_tables():
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters, "
                 "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations, "
-                "trip_members, trip_invites, trip_activity CASCADE"
+                "trip_members, trip_invites, trip_activity, trip_reminders CASCADE"
             )
         )
 

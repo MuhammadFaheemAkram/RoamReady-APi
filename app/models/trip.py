@@ -31,9 +31,22 @@ forget to.
 """
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Enum, Float, ForeignKey, Index, String, Text, text
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Date,
+    DateTime,
+    Enum,
+    Float,
+    ForeignKey,
+    Index,
+    SmallInteger,
+    String,
+    Text,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
@@ -79,13 +92,27 @@ class Trip(TimestampMixin, Base):
     An itinerary in ONE city (both apps only offer that city's places for a
     trip). Phase 4: shared with other people through trip_members
     (app/models/sharing.py); owner_id is the member with role OWNER.
-    Phase 5 adds dates.
+
+    Phase 5: optional DATES, calendar days in the CITY's time zone
+    (app/domain/trip_days.py). Both or neither, at most 30 days.
     """
 
     __tablename__ = "trips"
     __table_args__ = (
         CheckConstraint("length(btrim(title)) between 1 and 80", name="title_length"),
+        # The rules on dates, ALSO in the database: a bug (or a hand-written
+        # UPDATE) can't store "ends before it starts".
+        CheckConstraint("(start_date IS NULL) = (end_date IS NULL)", name="dates_together"),
+        CheckConstraint("end_date >= start_date", name="dates_order"),
+        CheckConstraint("end_date - start_date < 30", name="dates_length"),
         Index("ix_trips_owner_id", "owner_id"),
+        # The reminder job's question: "trips starting around tomorrow". Partial:
+        # only live trips with dates are in the index (most trips have none).
+        Index(
+            "ix_trips_start_date_live",
+            "start_date",
+            postgresql_where=text("deleted_at IS NULL AND start_date IS NOT NULL"),
+        ),
     )
 
     # No default: the PHONE sends the id (see the module docstring).
@@ -95,6 +122,8 @@ class Trip(TimestampMixin, Base):
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     city_id: Mapped[str] = mapped_column(ForeignKey("cities.id", ondelete="RESTRICT"))
     title: Mapped[str] = mapped_column(String(80))
+    start_date: Mapped[date | None] = mapped_column(Date)
+    end_date: Mapped[date | None] = mapped_column(Date)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
@@ -106,6 +135,11 @@ class TripStop(PlaceSnapshotMixin, TimestampMixin, Base):
     Python and the apps do. The database's default collation sorts like a
     dictionary ("a" < "B"), which would show the stops in a different order
     on the server than on the phone.
+
+    Phase 5: day_index (which day of the trip, 1 = the first; NULL = not
+    scheduled yet), a note, and when it was visited. ONE order for the
+    whole trip: a day's stops are the trip's stops with that day_index, in
+    the trip's order. Moving a stop to another day doesn't touch its sort key.
     """
 
     __tablename__ = "trip_stops"
@@ -121,12 +155,43 @@ class TripStop(PlaceSnapshotMixin, TimestampMixin, Base):
             postgresql_where=text("deleted_at IS NULL"),
         ),
         Index("ix_trip_stops_trip_id_sort_key", "trip_id", "sort_key", "id"),
+        # Days 1..30 (MAX_TRIP_DAYS). "Not past the trip's LAST day" needs the
+        # trip row, so the push checks that (and changing the dates fixes stops).
+        CheckConstraint("day_index BETWEEN 1 AND 30", name="day_index_range"),
+        # NULL is "no note": an empty string would be a second way to say it.
+        CheckConstraint("length(note) BETWEEN 1 AND 500", name="note_length"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
     trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"))
     sort_key: Mapped[str] = mapped_column(String(64, collation="C"))
     visited: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # When it was ticked (the phone's time, when it sends one: app/services/sync_push.py).
+    visited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    day_index: Mapped[int | None] = mapped_column(SmallInteger)
+    note: Mapped[str | None] = mapped_column(String(500))
     # Who added it: in Phase 4 several people edit one trip ("Ali added 3 stops").
     added_by_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class TripReminder(Base):
+    """
+    "The reminder for this trip, for THIS start date, went out" (Phase 5).
+
+    The cron job (app/jobs/reminder_jobs.py) INSERTs this row first, with
+    ON CONFLICT DO NOTHING, and pushes only if the INSERT really added it.
+    So two workers, a retried job, or a job that runs every 15 minutes all
+    send the reminder exactly once. Keyed by the DATE too: move the trip to
+    next month and the new start date gets its own reminder.
+
+    Not a column on trips: every change to a trip row is synced to every
+    member's phone (the change_log trigger). Bookkeeping that only the
+    server cares about lives in its own table, so it doesn't make phones pull.
+    """
+
+    __tablename__ = "trip_reminders"
+
+    trip_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("trips.id", ondelete="CASCADE"), primary_key=True)
+    start_date: Mapped[date] = mapped_column(Date, primary_key=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

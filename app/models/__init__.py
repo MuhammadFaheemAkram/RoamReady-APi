@@ -21,7 +21,7 @@ from app.models.rate_limit import RateLimitCounter
 from app.models.refresh_token import RefreshToken
 from app.models.sharing import TripActivity, TripInvite, TripMember
 from app.models.sync import ChangeLog, SyncOperation
-from app.models.trip import SavedPlace, Trip, TripStop
+from app.models.trip import SavedPlace, Trip, TripReminder, TripStop
 from app.models.user import User
 from app.models.user_settings import UserSettings
 
@@ -48,6 +48,7 @@ __all__ = [
     "TripInvite",
     "TripMember",
     "TripRole",
+    "TripReminder",
     "TripStop",
     "User",
     "UserRole",

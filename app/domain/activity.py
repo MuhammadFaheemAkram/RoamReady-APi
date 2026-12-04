@@ -13,7 +13,9 @@ of three copies to keep identical. The response ALSO carries `kind` and
 """
 
 from dataclasses import dataclass
+from datetime import date
 
+from app.domain.trip_days import format_date_range
 from app.models.enums import ActivityKind
 
 FORMER_MEMBER = "A former member"
@@ -64,6 +66,21 @@ def describe(kind: ActivityKind, actor_name: str | None, data: dict) -> str:
         if data.get("reason") == "ACCOUNT_DELETED":
             return f"{member} is now the owner (the previous owner deleted their account)"
         return f"{actor} made {member} the owner"
+    # Phase 5: planning.
+    if kind == ActivityKind.TRIP_DATES_CHANGED:
+        if "startDate" not in data:
+            return f"{actor} removed the trip's dates"
+        start = date.fromisoformat(data["startDate"])
+        end = date.fromisoformat(data["endDate"])
+        return f"{actor} set the dates to {format_date_range(start, end)}"
+    if kind == ActivityKind.STOP_SCHEDULED:
+        if data.get("dayIndex") is None:
+            return f"{actor} unscheduled {place}"
+        return f"{actor} moved {place} to day {data['dayIndex']}"
+    if kind == ActivityKind.STOP_NOTE_CHANGED:
+        if data.get("removed"):
+            return f"{actor} removed the note on {place}"
+        return f"{actor} edited the note on {place}"
     return f"{actor} changed the trip"
 
 

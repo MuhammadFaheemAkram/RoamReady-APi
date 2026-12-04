@@ -23,13 +23,21 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - stop order with sort keys, so two people moving stops offline never collide;
 - the demo traveller has a Lisbon trip.
 
-**Phase 4 (this version):**
+**Phase 4:**
 - shared trips: invite people with a link, as editors or viewers; change roles, hand a trip over, remove people, leave;
 - one permission check for every route and every sync operation;
 - the pull brings other people's edits, a whole trip when you join, and its removal when you leave;
 - a trip's activity ("Ali added Belém Tower") and a push to the others, at most one per trip every 5 minutes (the first worker: Redis + arq, FCM behind `PUSH_PROVIDER`);
 - account deletion that hands shared trips to an editor;
 - a second demo traveller shares the Lisbon trip.
+
+**Phase 5 (this version):**
+- trip dates (calendar days in the CITY's time zone) and a day for each stop, plus notes and "visited at";
+- the route: each leg's distance and an estimated walk;
+- "optimize": a shorter order (nearest neighbour + 2-opt), proposed as ready-to-push moves;
+- "split into days": nearby stops on the same day, the same number each day;
+- "your trip starts tomorrow" at 18:00 in the trip's city (a cron job in the worker);
+- the demo trip is on 12–13 May 2027, planned over two days.
 
 ---
 
@@ -152,7 +160,7 @@ FIREBASE_CREDENTIALS_FILE=secrets/firebase-service-account.json
 .venv/bin/uvicorn app.main:app --port 8010
 ```
 
-The worker (Phase 4: trip pushes), in a second terminal:
+The worker (Phase 4: trip pushes; Phase 5: trip reminders every 15 minutes), in a second terminal:
 
 ```bash
 .venv/bin/arq app.jobs.worker.WorkerSettings
@@ -196,7 +204,7 @@ Measure the spatial and trigram indexes on 1M generated places (uses the TEST da
 
 ---
 
-## API (Phases 1–4)
+## API (Phases 1–5)
 
 All under `/api/v1`.
 
@@ -208,7 +216,7 @@ All under `/api/v1`.
 | POST | `/auth/logout` | no | end this login, forget its device |
 | GET / PATCH | `/me` | yes | your account / your display name |
 | GET / PUT / DELETE | `/me/devices/...` | yes | the installations you're logged in on (+ push token, used from Phase 4) |
-| GET / PATCH | `/settings` | yes | `timeZone`, `distanceUnit` (KM / MI), `collaboratorAlerts` (Phase 4) |
+| GET / PATCH | `/settings` | yes | `timeZone`, `distanceUnit` (KM / MI), `collaboratorAlerts` (Phase 4), `tripReminders` (Phase 5) |
 | POST | `/me/deletion` | yes | `{password}` → 204; shared trips pass to an editor (Phase 4) |
 | GET | `/cities` | no | every city, A to Z, with `placeCount` and `version` |
 | GET | `/cities/{cityId}` | no | one city |
@@ -225,7 +233,7 @@ All under `/api/v1`.
 | POST | `/me/sync/push` | up to 100 operations (`SAVE_PLACE`, `CREATE_TRIP`, `ADD_STOP`, `MOVE_STOP`, ...), each answered `APPLIED` or `REJECTED` + a reason |
 | GET | `/me/sync/pull` | `?cursor=&limit=200` → `{changes: [{entity, id, deleted, record}], cursor, hasMore}` |
 | GET | `/me/saved-places` | your saved places, newest first |
-| GET | `/me/trips` | every trip you're in, with `role`, `stopCount`, `visitedCount`, `memberCount` |
+| GET | `/me/trips` | every trip you're in, with `role`, `stopCount`, `visitedCount`, `memberCount`, and (Phase 5) `status`, `dayCount`, `currentDay` |
 | GET | `/me/trips/{tripId}` | one trip, its stops in order, and its members |
 
 **Shared trips (Phase 4):** who may do what is in brackets; strangers always get 404.
@@ -242,6 +250,16 @@ All under `/api/v1`.
 | DELETE | `/me/trips/{id}/members/{userId}` | (owner) remove someone |
 | POST | `/me/trips/{id}/leave` | (editor, viewer) leave |
 | GET | `/me/trips/{id}/activity` | (member) `?before=&limit=30` → newest first, each with a `text` |
+
+**Trip planning (Phase 5):**
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | `/me/trips/{id}/route` | (member) `?day=` → stops in order, legs, totals (`distanceM`, `walkingM`, `walkingMinutes`) |
+| POST | `/me/trips/{id}/optimize` | (owner, editors) `{dayIndex?, startStopId?}` → `order`, `before`, `after`, `savedM`, MOVE_STOP `operations` |
+| POST | `/me/trips/{id}/split-days` | (owner, editors) → `days`, SET_STOP_DAY + MOVE_STOP `operations` (409 `TRIP_HAS_NO_DATES`) |
+
+New push operations: `SET_TRIP_DATES` (`startDate` / `endDate`, both or neither, ≤ 30 days), `SET_STOP_DAY` (`dayIndex` or null), `SET_STOP_NOTE`, and an optional `visitedAt` on `SET_STOP_VISITED`. The proposals change nothing: the app adds an `opId` to each proposed operation and pushes them.
 
 Viewers can't push trip changes (`INSUFFICIENT_ROLE`); only the owner can `DELETE_TRIP`. The pull includes other members' edits, `MEMBER` changes, and a `TRIP` with `deleted: true` for a trip you're no longer in (drop its stops and members too).
 
@@ -260,7 +278,7 @@ Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
 
 **Errors** always have one shape: `{"detail", "code", "requestId"}`, plus `errors` for `VALIDATION_ERROR`.
 
-**Dates** are ISO-8601 UTC with a `Z`. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** are always whole metres; `distanceUnit` only tells the apps how to show them.
+**Timestamps** are ISO-8601 UTC with a `Z`; a trip's `startDate` / `endDate` are plain dates (`2027-05-12`) in the trip's city. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** are always whole metres; `distanceUnit` only tells the apps how to show them.
 
 ---
 
@@ -274,7 +292,8 @@ roamready-api/
 │   │   ├── deps.py              dependency injection: DB session, current user, services
 │   │   ├── router.py            all /api/v1 routers + their documented errors
 │   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
-│   │                            trips (reads), sync (push, pull), sharing (Phase 4), health
+│   │                            trips (reads), sync (push, pull), sharing (Phase 4),
+│   │                            planning (Phase 5), health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py),
 │   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4)
@@ -282,8 +301,11 @@ roamready-api/
 │   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
 │   │   ├── geo.py               haversine distance in plain Python
 │   │   ├── fractional_index.py  sort keys for stop order (pure)
-│   │   └── activity.py          the words of trip activity and pushes (pure)
-│   ├── jobs/                    the arq worker and its jobs (Phase 4: trip pushes)
+│   │   ├── activity.py          the words of trip activity and pushes (pure)
+│   │   ├── trip_days.py         dates and "today" in the city's clock (Phase 5)
+│   │   ├── route_planning.py    distances, walking estimate, 2-opt, split-days (Phase 5)
+│   │   └── reorder.py           the fewest MOVE_STOPs for a new order (Phase 5)
+│   ├── jobs/                    the arq worker: trip pushes (Phase 4), trip reminders (Phase 5, cron)
 │   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type;
 │   │                            trip.py + sync.py = your data, the change log and its triggers;
 │   │                            sharing.py = members, invites, activity
@@ -292,7 +314,7 @@ roamready-api/
 │   └── services/                auth, account, devices, catalog reads, catalog import,
 │                                geo (nearby, locate), search, trips, sync_push, sync_pull,
 │                                trip_access (THE permission check), sharing, trip_notify,
-│                                push_delivery
+│                                push_delivery, planning (Phase 5)
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
 ├── scripts/                     import_content, seed_demo_data, measure_geo, check_fcm
@@ -425,6 +447,26 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | Deletion in one transaction, not a job | The data is small and bounded; the hand-over must happen together with the deletion |
 | Heir = the longest-standing EDITOR; viewers-only = delete | Editors already plan the trip; viewers were only reading it |
 
+## Design Decisions (Phase 5)
+
+| Decision | Why |
+| --- | --- |
+| Trip dates are `DATE`s in the city's calendar | An instant would show a different "12 May" on phones in different zones; only "is it today?" needs a zone, the city's |
+| Stops get a day NUMBER (`day_index`), not a date | Moving the trip changes 1 row, not every stop |
+| Shortening a trip unschedules the stops past its end | "Day 5" of a 3-day trip is nonsense; the trigger syncs the server's own change |
+| `status` / `currentDay` only in REST reads, not in the pull | They change at midnight with no edit; a synced copy would go stale |
+| Optimize and split-days PROPOSE operations; the app pushes them | One write path: checks, locks, history, push, offline outbox and Undo all keep working |
+| Nearest neighbour + 2-opt, the better of two starts | TSP is NP-hard; this is within a few % of optimal, 100 stops in ~6 ms, and never worse than your own order |
+| Haversine in Python for /route and /optimize | n² pairs for the optimizer; ~0.5 % from PostGIS, far below the 30 % walking guess; one formula for both answers |
+| Walking = straight line × 1.3 at 4.8 km/h, shown as "~" | An honest estimate without a routing engine |
+| Split-days: route first, cluster second, balanced by count | Consecutive pieces of a short route are neighbourhoods, already in walking order |
+| The fewest moves via the longest increasing subsequence | Fewer operations, history lines and changes on every phone |
+| Proposals need EDIT | A viewer couldn't push them; 403 up front hides the button |
+| Reminder: a cron every 15 minutes, not a job per trip | Jobs per trip go stale when dates change; half-hour zones exist |
+| A `trip_reminders` claim row per (trip, start date) | Exactly once across runs and workers; new dates remind again; not a trips column, so phones don't pull bookkeeping |
+| `visitedAt` from the phone, clamped to now | Offline-first: ticked at 10:15, pushed at 20:00; a wrong clock can't write the future |
+| The operation hash leaves out nulls | Old operations' retries still match after an optional field was added |
+
 ---
 
 ## Exercises
@@ -442,3 +484,6 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 11. (Phase 4) Log in as `demo@` and `friend@` in two `/docs` tabs. As the friend, push a `RENAME_TRIP` for "Lisbon weekend"; as the demo, pull and read `GET /me/trips/{id}/activity`. Then make the friend a VIEWER and push again. Which reason do you get?
 12. (Phase 4) In `app/services/trip_access.py`, change `if lock:` to `if False:` and run `pytest tests/test_shared_trips_concurrency.py`. Read the `AccessGate` docstring: why does the test fail every time now, instead of 1 run in 3?
 13. (Phase 4) In psql, `SELECT entity, entity_key, user_id IS NOT NULL AS user_scope FROM change_log ORDER BY id DESC LIMIT 6` after someone joins a trip. Which row does the joiner's pull read, and which do the others' pulls read?
+14. (Phase 5) As the demo traveller, call `POST /me/trips/{id}/optimize` on "Lisbon weekend", then `split-days`. Push the proposed operations (add an `opId` to each) and call `split-days` again. Why does it now propose nothing?
+15. (Phase 5) In `route_planning.optimize_order`, return `nearest_neighbour(matrix, start)` without 2-opt and run `pytest tests/test_route_planning.py`. Which property fails first, and on what kind of input?
+16. (Phase 5) Make a Tokyo trip that starts tomorrow (in Tokyo). At what UTC time will the worker send its reminder? Check with `reminder_instant` in a Python shell, then watch the worker's log.

@@ -12,6 +12,9 @@ The `user_settings` table: ONE row per user, created with the account.
     collaborator_alerts  Phase 4: push me when someone else changes a trip
                     I share ("Ali added Belém Tower"). On by default; the
                     app's switch turns it off on EVERY phone of the account.
+    trip_reminders  Phase 5: "your trip starts tomorrow", at 18:00 in the
+                    trip's city, the day before. On by default. (iOS has no
+                    push: its app schedules the same reminder locally.)
 
 WHAT IS NOT HERE (and why)
 Look at the apps' Settings screens today: dark mode / theme, dynamic color,
@@ -55,5 +58,7 @@ class UserSettings(TimestampMixin, Base):
     )
 
     collaborator_alerts: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
+
+    trip_reminders: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
     user: Mapped["User"] = relationship(back_populates="settings", lazy="raise")

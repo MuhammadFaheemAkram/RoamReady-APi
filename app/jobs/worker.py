@@ -7,13 +7,20 @@ process that runs RoamReady's background jobs, with arq.
 arq is a job queue on Redis: the API enqueues "send_trip_activity(<trip>)",
 any worker process picks it up when it's due.
 
-RoamReady's FIRST worker, with ONE job so far:
+RoamReady's worker runs:
 
     send_trip_activity   enqueued after edits (deferred to the end of a
                          5-minute window) and joins (at once)   app/jobs/trip_jobs.py
+    send_trip_reminders  Phase 5, a CRON job: every 15 minutes, "your
+                         trip starts tomorrow" at 18:00 in each trip's city   app/jobs/reminder_jobs.py
 
-Later phases add: the trip-start reminder (Phase 5), the city pack builder
-(Phase 6), OpenStreetMap imports (Phase 7).
+Later phases add: the city pack builder (Phase 6), OpenStreetMap imports (Phase 7).
+
+CRON IN ARQ: `cron(function, minute={0, 15, 30, 45})` runs the function
+at those minutes of every hour. Each run has a job id made from its
+scheduled time, so with TWO worker processes it still runs once per slot
+(the second enqueue of the same id is ignored). run_at_startup: a worker
+started at 18:07 doesn't wait until 18:15 for the reminders that are due.
 
 THE API WORKS WITHOUT THE WORKER (and without Redis): edits, invites and
 the activity list never wait for a job. Only the pushes need it, and a
@@ -23,11 +30,14 @@ push that was never sent is caught up by the next one for that trip
 
 import logging
 
+from arq import cron
+
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.logging import setup_logging
 from app.core.push import get_sender
 from app.core.queue import redis_settings
+from app.jobs.reminder_jobs import send_trip_reminders
 from app.jobs.trip_jobs import send_trip_activity
 
 
@@ -52,6 +62,7 @@ class WorkerSettings:
     """What `arq app.jobs.worker.WorkerSettings` reads."""
 
     functions = [send_trip_activity]
+    cron_jobs = [cron(send_trip_reminders, minute={0, 15, 30, 45}, run_at_startup=True)]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = redis_settings()

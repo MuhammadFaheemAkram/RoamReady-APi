@@ -45,6 +45,9 @@ traveller wanted that state, and it is that state)
     MOVE_STOP         new sort key (last push wins)
     SET_STOP_VISITED  ticked / unticked (last push wins)
     REMOVE_STOP       tombstone (already removed: nothing to do)
+    SET_TRIP_DATES    Phase 5: new dates (or none); stops past the new last day become "not scheduled"
+    SET_STOP_DAY      Phase 5: which day (or none); the trip needs dates, the day must be in the trip
+    SET_STOP_NOTE     Phase 5: the note ("" or null removes it)
 
 A DELETED TRIP OR STOP REJECTS later edits (TRIP_NOT_FOUND /
 STOP_NOT_FOUND): deleting wins. The phone drops its pending operation, and
@@ -68,6 +71,21 @@ PHASE 4: SHARED TRIPS
     person: each operation touches one field; the trip lock puts them in
     one order; the later one wins that field; delete wins over edits.
     tests/test_shared_trips_concurrency.py runs two editors who were offline.
+
+PHASE 5: TRIP PLANNING
+  - SET_TRIP_DATES that SHORTENS the trip (or removes the dates) also
+    clears day_index on the stops past the new last day: "day 5" of a
+    3-day trip would be nonsense. The server changes those stops itself,
+    and the change_log trigger logs each one, so every phone pulls them:
+    a change the SERVER derives syncs exactly like one a phone pushed.
+    Moving the trip (same length, other dates) keeps every stop's day.
+  - SET_STOP_VISITED may carry `visitedAt`, the phone's time of the tick:
+    offline-first means "when it happened" and "when the server heard"
+    can be hours apart. A time in the future (a phone with a wrong clock)
+    is taken as now.
+  - /optimize and /split-days change NOTHING here: they answer with
+    MOVE_STOP / SET_STOP_DAY operations that the app pushes like any other
+    (app/services/planning_service.py).
 """
 
 import hashlib
@@ -82,6 +100,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.domain.fractional_index import REBALANCE_LENGTH, keys_for
+from app.domain.trip_days import MAX_TRIP_DAYS, day_count
 from app.models import (
     ActivityKind,
     CatalogStatus,
@@ -108,7 +127,10 @@ from app.schemas.sync import (
     RemoveStopOp,
     RenameTripOp,
     SavePlaceOp,
+    SetStopDayOp,
+    SetStopNoteOp,
     SetStopVisitedOp,
+    SetTripDatesOp,
     UnsavePlaceOp,
 )
 from app.services.trip_access import Need, RoleTooLow, TripNotFound, check_access
@@ -145,8 +167,16 @@ class Activity:
 
 
 def payload_hash(operation: Operation) -> str:
-    """SHA-256 of the operation as JSON with sorted keys: the same operation always hashes the same."""
-    data = operation.model_dump(mode="json", by_alias=True)
+    """
+    SHA-256 of the operation as JSON with sorted keys: the same operation always hashes the same.
+
+    exclude_none (Phase 5): SET_STOP_VISITED gained an OPTIONAL field. With
+    nulls included, an operation stored before the upgrade (hashed without
+    "visitedAt") and its retry after it (hashed with "visitedAt": null)
+    would no longer match, and the retry would be refused as OP_ID_REUSED.
+    Leaving nulls out hashes old operations exactly as before.
+    """
+    data = operation.model_dump(mode="json", by_alias=True, exclude_none=True)
     canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -260,10 +290,21 @@ class SyncPushService:
             stop = await self._lock_live_stop(operation.stop_id)
             if stop.visited != operation.visited:
                 stop.visited = operation.visited
+                stop.visited_at = _visited_at(operation) if operation.visited else None
                 kind = ActivityKind.STOP_VISITED if operation.visited else ActivityKind.STOP_UNVISITED
                 activity = Activity(stop.trip_id, kind, _stop_data(stop))
         elif isinstance(operation, RemoveStopOp):
             activity = await self._remove_stop(operation)
+        elif isinstance(operation, SetTripDatesOp):
+            activity = await self._set_trip_dates(operation)
+        elif isinstance(operation, SetStopDayOp):
+            activity = await self._set_stop_day(operation)
+        elif isinstance(operation, SetStopNoteOp):
+            stop = await self._lock_live_stop(operation.stop_id)
+            note = operation.note or None  # "" (after trimming) = no note
+            if stop.note != note:
+                stop.note = note
+                activity = Activity(stop.trip_id, ActivityKind.STOP_NOTE_CHANGED, {**_stop_data(stop), "removed": note is None})
         # Send the UPDATEs now, inside the savepoint, so a constraint error
         # is caught as THIS operation's failure.
         await self.db.flush()
@@ -428,12 +469,16 @@ class SyncPushService:
         return Activity(trip.id, ActivityKind.STOP_ADDED, _stop_data(stop))
 
     async def _lock_live_stop(self, stop_id: uuid.UUID) -> TripStop:
+        stop, _ = await self._lock_live_stop_and_trip(stop_id)
+        return stop
+
+    async def _lock_live_stop_and_trip(self, stop_id: uuid.UUID) -> tuple[TripStop, Trip]:
         """Find the stop, lock ITS TRIP (the parent) with an EDIT check, then check the stop is live."""
         trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == stop_id))
         if trip_id is None:
             raise Rejected("STOP_NOT_FOUND", "No such stop.")
         try:
-            await self._lock_live_trip(trip_id)
+            trip = await self._lock_live_trip(trip_id)
         except Rejected as rejection:
             if rejection.reason == "TRIP_NOT_FOUND":
                 raise Rejected("STOP_NOT_FOUND", "No such stop (or its trip was deleted).")
@@ -441,7 +486,7 @@ class SyncPushService:
         stop = await self.db.get(TripStop, stop_id, populate_existing=True)
         if stop.deleted_at is not None:
             raise Rejected("STOP_NOT_FOUND", "That stop was removed.")
-        return stop
+        return stop, trip
 
     async def _remove_stop(self, operation: RemoveStopOp) -> Activity | None:
         trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == operation.stop_id))
@@ -458,6 +503,48 @@ class SyncPushService:
             return None  # already removed, or the whole trip is deleted: the wanted state
         stop.deleted_at = clock.utc_now()
         return Activity(trip_id, ActivityKind.STOP_REMOVED, _stop_data(stop))
+
+    # ------------------------------------------------------------ planning (Phase 5)
+
+    async def _set_trip_dates(self, operation: SetTripDatesOp) -> Activity | None:
+        trip = await self._lock_live_trip(operation.trip_id)
+        if trip.start_date == operation.start_date and trip.end_date == operation.end_date:
+            return None  # already these dates
+
+        days = 0
+        if operation.start_date is not None:
+            days = day_count(operation.start_date, operation.end_date)
+            if days > MAX_TRIP_DAYS:
+                raise Rejected("TRIP_TOO_LONG", f"A trip can be up to {MAX_TRIP_DAYS} days long.")
+        trip.start_date = operation.start_date
+        trip.end_date = operation.end_date
+
+        # Stops scheduled past the new last day go back to "not scheduled"
+        # (all of them, when the dates are removed: days = 0).
+        unscheduled = 0
+        for stop in (await self.db.scalars(live_stops_in_order(trip.id))).all():
+            if stop.day_index is not None and stop.day_index > days:
+                stop.day_index = None
+                unscheduled = unscheduled + 1
+
+        data = {"unscheduledStops": unscheduled}
+        if operation.start_date is not None:
+            data["startDate"] = operation.start_date.isoformat()
+            data["endDate"] = operation.end_date.isoformat()
+        return Activity(trip.id, ActivityKind.TRIP_DATES_CHANGED, data)
+
+    async def _set_stop_day(self, operation: SetStopDayOp) -> Activity | None:
+        stop, trip = await self._lock_live_stop_and_trip(operation.stop_id)
+        if stop.day_index == operation.day_index:
+            return None  # already on that day
+        if operation.day_index is not None:
+            if trip.start_date is None:
+                raise Rejected("TRIP_HAS_NO_DATES", "Give the trip dates before planning its days.")
+            days = day_count(trip.start_date, trip.end_date)
+            if operation.day_index > days:
+                raise Rejected("DAY_OUT_OF_RANGE", f"This trip has {days} day(s); there is no day {operation.day_index}.")
+        stop.day_index = operation.day_index
+        return Activity(trip.id, ActivityKind.STOP_SCHEDULED, {**_stop_data(stop), "dayIndex": operation.day_index})
 
     async def _rebalance_if_needed(self, trip_id: uuid.UUID, new_key: str) -> None:
         """
@@ -479,6 +566,14 @@ class SyncPushService:
 def _stop_data(stop: TripStop) -> dict:
     """What a stop's history line needs: its name (a snapshot) and its id."""
     return {"placeName": stop.name, "stopId": str(stop.id)}
+
+
+def _visited_at(operation: SetStopVisitedOp):
+    """The phone's time of the tick, but never in the future (a phone whose clock is wrong)."""
+    now = clock.utc_now()
+    if operation.visited_at is None or operation.visited_at > now:
+        return now
+    return operation.visited_at
 
 
 def _copy_snapshot(target: SavedPlace | TripStop, place: Place) -> None:

@@ -13,6 +13,10 @@ been offline for a week. Two write paths would mean two sets of rules to
 keep identical. An online app simply pushes at once.
 
 Also here: the functions that turn rows into records, shared with the pull.
+
+PHASE 5: the summaries and the detail also say where the trip stands
+TODAY IN ITS CITY (status, dayCount, currentDay). That needs the city's
+time zone, so both reads join the cities table.
 """
 
 import uuid
@@ -20,8 +24,18 @@ import uuid
 from sqlalchemy import Integer, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models import SavedPlace, Trip, TripMember, TripRole, TripStop, User
-from app.schemas.sync import MemberRecord, SavedPlaceRecord, StopRecord, TripDetail, TripRecord, TripSummary
+from app.core import clock
+from app.domain.trip_days import city_today, day_count, day_index_on, trip_status
+from app.models import City, SavedPlace, Trip, TripMember, TripRole, TripStop, User
+from app.schemas.sync import (
+    MemberRecord,
+    SavedPlaceRecord,
+    StopRecord,
+    TripDetail,
+    TripRecord,
+    TripSummary,
+    TripTiming,
+)
 from app.services.trip_access import Need, require_access
 
 
@@ -49,6 +63,8 @@ def to_trip_record(trip: Trip, role: TripRole) -> TripRecord:
         title=trip.title,
         owner_id=trip.owner_id,
         role=role,
+        start_date=trip.start_date,
+        end_date=trip.end_date,
         created_at=trip.created_at,
         updated_at=trip.updated_at,
     )
@@ -94,8 +110,24 @@ def to_stop_record(stop: TripStop) -> StopRecord:
         longitude=stop.longitude,
         sort_key=stop.sort_key,
         visited=stop.visited,
+        visited_at=stop.visited_at,
+        day_index=stop.day_index,
+        note=stop.note,
         added_at=stop.created_at,
         updated_at=stop.updated_at,
+    )
+
+
+def trip_timing(trip: Trip, time_zone: str) -> TripTiming:
+    """Where the trip stands today, in its city's calendar (app/domain/trip_days.py)."""
+    today = city_today(time_zone, clock.utc_now())
+    days = None
+    if trip.start_date is not None:
+        days = day_count(trip.start_date, trip.end_date)
+    return TripTiming(
+        status=trip_status(trip.start_date, trip.end_date, today),
+        day_count=days,
+        current_day=day_index_on(trip.start_date, trip.end_date, today),
     )
 
 
@@ -143,22 +175,30 @@ class TripService:
             .scalar_subquery()
         )
         statement = (
-            select(Trip, TripMember.role, stop_count, func.cast(visited_count, Integer), member_count)
+            select(Trip, TripMember.role, stop_count, func.cast(visited_count, Integer), member_count, City.time_zone)
             .join(TripMember, TripMember.trip_id == Trip.id)
+            .join(City, City.id == Trip.city_id)
             .outerjoin(TripStop, live_stop)
             .where(
                 TripMember.user_id == self.user.id,
                 TripMember.removed_at.is_(None),
                 Trip.deleted_at.is_(None),
             )
-            .group_by(Trip.id, TripMember.role)
+            .group_by(Trip.id, TripMember.role, City.time_zone)
             .order_by(Trip.created_at.desc(), Trip.id)
         )
         summaries = []
-        for trip, role, stops, visited, members in (await self.db.execute(statement)).all():
+        for trip, role, stops, visited, members, time_zone in (await self.db.execute(statement)).all():
             record = to_trip_record(trip, role)
+            timing = trip_timing(trip, time_zone)
             summaries.append(
-                TripSummary(**record.model_dump(), stop_count=stops, visited_count=visited, member_count=members)
+                TripSummary(
+                    **record.model_dump(),
+                    **timing.model_dump(),
+                    stop_count=stops,
+                    visited_count=visited,
+                    member_count=members,
+                )
             )
         return summaries
 
@@ -172,4 +212,6 @@ class TripService:
         for member, name in (await self.db.execute(live_members_in_order([trip_id]))).all():
             members.append(to_member_record(member, name))
         record = to_trip_record(access.trip, access.role)
-        return TripDetail(**record.model_dump(), stops=stops, members=members)
+        time_zone = await self.db.scalar(select(City.time_zone).where(City.id == access.trip.city_id))
+        timing = trip_timing(access.trip, time_zone)
+        return TripDetail(**record.model_dump(), **timing.model_dump(), stops=stops, members=members)

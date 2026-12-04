@@ -10,6 +10,8 @@ Demo data for trying the API and the apps.
 
   3. (Phase 3) gives them 4 saved places and a trip, "Lisbon weekend":
      Belém Tower (visited), Time Out Market, Gulbenkian Museum
+     (Phase 5) on 12-13 May 2027: Belém and Time Out Market on day 1,
+     the Gulbenkian on day 2, and a note on the Gulbenkian
   4. (Phase 4) a second traveller, friend@roamready.app "Demo Friend" (the
      same password), joins "Lisbon weekend" as an EDITOR, through a real
      invite: log in as each on two phones to try shared trips
@@ -74,6 +76,23 @@ def demo_operations() -> list[dict]:
         )
     operations.append(
         {"opId": demo_id("visited:belem"), "type": "SET_STOP_VISITED", "stopId": demo_id("stop:belem-tower"), "visited": True}
+    )
+    # Phase 5. FIXED dates, not "next month": a replayed opId must carry the
+    # same payload, or the push answers OP_ID_REUSED.
+    operations.append(
+        {"opId": demo_id("dates"), "type": "SET_TRIP_DATES", "tripId": trip, "startDate": "2027-05-12", "endDate": "2027-05-13"}
+    )
+    for place_id, day in (("belem-tower", 1), ("time-out-market", 1), ("gulbenkian", 2)):
+        operations.append(
+            {"opId": demo_id(f"day:{place_id}"), "type": "SET_STOP_DAY", "stopId": demo_id(f"stop:{place_id}"), "dayIndex": day}
+        )
+    operations.append(
+        {
+            "opId": demo_id("note:gulbenkian"),
+            "type": "SET_STOP_NOTE",
+            "stopId": demo_id("stop:gulbenkian"),
+            "note": "Closed on Tuesdays",
+        }
     )
     return operations
 

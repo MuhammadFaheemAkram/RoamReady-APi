@@ -176,6 +176,8 @@ class SettingsService:
             row.distance_unit = data.distance_unit
         if "collaborator_alerts" in sent:
             row.collaborator_alerts = data.collaborator_alerts
+        if "trip_reminders" in sent:
+            row.trip_reminders = data.trip_reminders
 
         await self.db.commit()
         return row

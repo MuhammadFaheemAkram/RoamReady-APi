@@ -5,6 +5,7 @@ from app.services.auth_service import AuthService
 from app.services.catalog_service import CatalogService
 from app.services.device_service import DeviceService
 from app.services.geo_service import GeoService
+from app.services.planning_service import PlanningService
 from app.services.search_service import SearchService
 from app.services.sharing_service import SharingService
 from app.services.sync_pull import SyncPullService
@@ -17,6 +18,7 @@ __all__ = [
     "DeviceService",
     "GeoService",
     "MeService",
+    "PlanningService",
     "SearchService",
     "SettingsService",
     "SharingService",
