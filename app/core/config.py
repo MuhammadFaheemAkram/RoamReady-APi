@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.3.0"  # the phase: shown in /docs
+    app_version: str = "0.4.0"  # the phase: shown in /docs
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False
@@ -72,6 +72,28 @@ class Settings(BaseSettings):
     # again (Cache-Control: max-age). After that it asks with If-None-Match
     # and usually gets a tiny 304. See app/core/http_cache.py.
     catalog_max_age_seconds: int = Field(default=300, ge=0)
+
+    # --- Phase 4: shared trips, the worker and push ---------------------------
+    # Redis: arq's job queue. db 6 is RoamReady's (the tests use 14), so the
+    # other backends' queues on the same Redis never mix with ours.
+    redis_url: str = "redis://localhost:6379/6"
+    worker_max_jobs: int = Field(default=10, ge=1)  # jobs ONE worker process runs at the same time
+    worker_shutdown_wait_seconds: int = Field(default=20, ge=1)
+
+    # "log": every push goes to the server log (development, no Firebase project).
+    # "fcm": Firebase Cloud Messaging, with the service-account key below.
+    push_provider: str = Field(default="log", pattern="^(log|fcm)$")
+    # The service-account JSON from the Firebase console (keep it in secrets/,
+    # which is gitignored). Only read when PUSH_PROVIDER=fcm.
+    firebase_credentials_file: str | None = None
+
+    # Collaborator edits are COALESCED: at most one "Ali changed Lisbon
+    # weekend" push per trip per window (app/jobs/trip_jobs.py).
+    trip_push_window_seconds: int = Field(default=300, ge=10)
+
+    # The page the invite link opens. The apps register the roamready://
+    # scheme (no universal links: those need a real domain, docs/ROADMAP.md).
+    invite_link_base: str = "roamready://invite/"
 
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"

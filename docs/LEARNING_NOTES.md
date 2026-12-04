@@ -167,3 +167,53 @@ A trip made offline needs an id before the server knows about it. A random UUID 
 ### REPEATABLE READ for a multi-query read
 The pull's 5–7 queries all see one moment. `SET TRANSACTION` must be the transaction's first statement, hence the COMMIT before it.
 
+---
+
+## Phase 4: Shared Trips, Push and Account Deletion
+
+### Authorization is a row, not a column
+- Phase 3 asked `trip.owner_id == me`. Shared trips ask "which `trip_members` row do I have, and with which role?".
+- Ask it in ONE function (`check_access`), and prove every route asks it with a sweep test (route × role).
+
+### 404 for strangers, 403 for members
+A stranger must not learn a trip exists (404, like a wrong id). A viewer can see it, so a refused edit says why: 403 `INSUFFICIENT_ROLE`.
+
+### Lock first, then check
+- "Is Omar a member?" read BEFORE the trip lock can be stale by the time Omar's stop is inserted.
+- `SELECT trip FOR UPDATE`, then read the membership: removal and edit happen one after the other.
+- To prove it, hold both requests at the dangerous point (a barrier): without the lock the test fails every run, not 1 in 3.
+
+### Bearer tokens as hashes
+- An invite link works for whoever holds it, like a password.
+- Store `sha256(token)`, show the token once. A leaked table opens nothing.
+- Fast hash is fine: 256 random bits can't be guessed. Passwords need Argon2 because humans pick guessable ones.
+- Keep tokens out of URL paths: paths are logged.
+
+### Two log scopes for one change
+- `MEMBER` (trip scope): the member list, read by everyone in the trip.
+- `TRIP_ACCESS` (user scope): "your access changed", read only by that person: the only row a REMOVED member still reads.
+
+### Snapshot on join
+A new member's cursor is already past the trip's history. The pull answers `TRIP_ACCESS` with the trip as it is now (trip, stops, members), trip first (the phone's foreign keys).
+
+### Coalescing with job ids
+- Every edit in a 5-minute window enqueues the SAME job id; arq keeps one.
+- The job reads "activity after each member's bookmark", not its arguments: a duplicate finds nothing new, a lost one is caught up by the next.
+
+### Advisory locks
+`pg_advisory_xact_lock(hash)` locks a number, not a row: two copies of the push job wait for each other, editors don't wait for FCM.
+
+### Unique index + hand-over = order matters
+One live OWNER per trip (a partial unique index). Hand-over: demote, `flush()`, promote.
+
+### Cascades meet triggers
+- One `DELETE FROM users` ran two cascades together: delete my trips, SET NULL on stops I added elsewhere.
+- SET NULL is an UPDATE, so the log trigger fired for a stop whose trip was being deleted: foreign key error.
+- Fix: delete my trips first, then the user.
+
+### autoflush=False surprises
+Our sessions don't flush before queries. A query right after changing objects in Python sees the OLD rows: `flush()` first.
+
+### New enum values in a migration
+`ALTER TYPE ... ADD VALUE` can't be USED in the same transaction. Run it in `autocommit_block()`. Dropping a value means rebuilding the type.
+

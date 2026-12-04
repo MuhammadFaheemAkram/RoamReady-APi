@@ -49,12 +49,31 @@ traveller wanted that state, and it is that state)
 A DELETED TRIP OR STOP REJECTS later edits (TRIP_NOT_FOUND /
 STOP_NOT_FOUND): deleting wins. The phone drops its pending operation, and
 its next pull removes the row.
+
+PHASE 4: SHARED TRIPS
+  - WHO MAY: every trip operation asks app/services/trip_access.py.
+    Editing (rename, stops) needs OWNER or EDITOR; DELETE_TRIP needs OWNER.
+    Not a member -> TRIP_NOT_FOUND / STOP_NOT_FOUND (a stranger learns
+    nothing); a viewer editing, or an editor deleting -> INSUFFICIENT_ROLE.
+  - CREATE_TRIP also writes the creator's OWNER membership row.
+  - HISTORY: every operation that really changed a trip writes one
+    trip_activity row ("Ali added Belém Tower"), inside the same savepoint:
+    a rejected operation leaves no history line. "Already the wanted state"
+    (a retry, ticking a ticked stop) writes none either.
+  - PUSH: after the COMMIT, the other members of the trips this push
+    changed get ONE coalesced notification per trip per 5 minutes
+    (app/services/trip_notify.py). After the commit, never before: a push
+    about a change that then rolled back would be a lie.
+  - CONFLICTS between two people are the same as between two phones of one
+    person: each operation touches one field; the trip lock puts them in
+    one order; the later one wins that field; delete wins over edits.
+    tests/test_shared_trips_concurrency.py runs two editors who were offline.
 """
 
 import hashlib
 import json
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -63,7 +82,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import clock
 from app.domain.fractional_index import REBALANCE_LENGTH, keys_for
-from app.models import CatalogStatus, City, OperationStatus, Place, SavedPlace, SyncOperation, Trip, TripStop, User
+from app.models import (
+    ActivityKind,
+    CatalogStatus,
+    City,
+    OperationStatus,
+    Place,
+    SavedPlace,
+    SyncOperation,
+    Trip,
+    TripActivity,
+    TripMember,
+    TripRole,
+    TripStop,
+    User,
+)
 from app.schemas.sync import (
     AddStopOp,
     CreateTripOp,
@@ -78,6 +111,8 @@ from app.schemas.sync import (
     SetStopVisitedOp,
     UnsavePlaceOp,
 )
+from app.services.trip_access import Need, RoleTooLow, TripNotFound, check_access
+from app.services.trip_notify import schedule_trip_push
 from app.services.trip_service import live_stops_in_order
 
 MAX_LIVE_TRIPS = 200
@@ -100,6 +135,15 @@ class CatalogPlace:
     city_name: str
 
 
+@dataclass
+class Activity:
+    """A history line an operation wants written: trip, kind, and what the sentence needs."""
+
+    trip_id: uuid.UUID
+    kind: ActivityKind
+    data: dict = field(default_factory=dict)
+
+
 def payload_hash(operation: Operation) -> str:
     """SHA-256 of the operation as JSON with sorted keys: the same operation always hashes the same."""
     data = operation.model_dump(mode="json", by_alias=True)
@@ -111,12 +155,16 @@ class SyncPushService:
     def __init__(self, db: AsyncSession, user: User):
         self.db = db
         self.user = user
+        # The trips this push really changed (for the collaborator push).
+        self.changed_trips: set[uuid.UUID] = set()
 
     async def push(self, operations: list[Operation]) -> PushResponse:
         results = []
         for operation in operations:
             results.append(await self._run_one(operation))
         await self.db.commit()
+        if self.changed_trips:
+            await schedule_trip_push(self.db, self.changed_trips, self.user.id)
         return PushResponse(results=results)
 
     # ------------------------------------------------------------ one operation
@@ -144,7 +192,11 @@ class SyncPushService:
         message = None
         try:
             async with self.db.begin_nested():
-                await self._apply(operation)
+                activity = await self._apply(operation)
+                if activity is not None:
+                    await self._record(activity)
+            if activity is not None:
+                self.changed_trips.add(activity.trip_id)
         except Rejected as rejection:
             status = OperationStatus.REJECTED
             reason = rejection.reason
@@ -176,32 +228,57 @@ class SyncPushService:
             )
         return PushResult(op_id=stored.op_id, status=stored.status, reason=stored.reason, message=stored.message)
 
-    async def _apply(self, operation: Operation) -> None:
-        # A plain if/elif chain: easy to read, and each branch is one method.
+    async def _apply(self, operation: Operation) -> Activity | None:
+        """
+        A plain if/elif chain: easy to read, and each branch is one method.
+        Returns the history line to write, or None (saved places have no
+        trip history; "already the wanted state" changed nothing).
+        """
+        activity = None
         if isinstance(operation, SavePlaceOp):
             await self._save_place(operation)
         elif isinstance(operation, UnsavePlaceOp):
             await self._unsave_place(operation)
         elif isinstance(operation, CreateTripOp):
-            await self._create_trip(operation)
+            activity = await self._create_trip(operation)
         elif isinstance(operation, RenameTripOp):
             trip = await self._lock_live_trip(operation.trip_id)
-            trip.title = operation.title
+            if trip.title != operation.title:
+                trip.title = operation.title
+                activity = Activity(trip.id, ActivityKind.TRIP_RENAMED, {"title": operation.title})
         elif isinstance(operation, DeleteTripOp):
-            await self._delete_trip(operation)
+            activity = await self._delete_trip(operation)
         elif isinstance(operation, AddStopOp):
-            await self._add_stop(operation)
+            activity = await self._add_stop(operation)
         elif isinstance(operation, MoveStopOp):
             stop = await self._lock_live_stop(operation.stop_id)
-            stop.sort_key = operation.sort_key
-            await self._rebalance_if_needed(stop.trip_id, operation.sort_key)
+            if stop.sort_key != operation.sort_key:
+                stop.sort_key = operation.sort_key
+                await self._rebalance_if_needed(stop.trip_id, operation.sort_key)
+                activity = Activity(stop.trip_id, ActivityKind.STOP_MOVED, _stop_data(stop))
         elif isinstance(operation, SetStopVisitedOp):
             stop = await self._lock_live_stop(operation.stop_id)
-            stop.visited = operation.visited
+            if stop.visited != operation.visited:
+                stop.visited = operation.visited
+                kind = ActivityKind.STOP_VISITED if operation.visited else ActivityKind.STOP_UNVISITED
+                activity = Activity(stop.trip_id, kind, _stop_data(stop))
         elif isinstance(operation, RemoveStopOp):
-            await self._remove_stop(operation)
+            activity = await self._remove_stop(operation)
         # Send the UPDATEs now, inside the savepoint, so a constraint error
         # is caught as THIS operation's failure.
+        await self.db.flush()
+        return activity
+
+    async def _record(self, activity: Activity) -> None:
+        self.db.add(
+            TripActivity(
+                trip_id=activity.trip_id,
+                actor_id=self.user.id,
+                kind=activity.kind,
+                data=activity.data,
+                created_at=clock.utc_now(),
+            )
+        )
         await self.db.flush()
 
     # ------------------------------------------------------------ saved places
@@ -254,12 +331,12 @@ class SyncPushService:
 
     # ------------------------------------------------------------------ trips
 
-    async def _create_trip(self, operation: CreateTripOp) -> None:
+    async def _create_trip(self, operation: CreateTripOp) -> Activity | None:
         existing = await self.db.get(Trip, operation.trip_id)
         if existing is not None:
             same_trip = existing.owner_id == self.user.id and existing.city_id == operation.city_id
             if same_trip and existing.deleted_at is None:
-                return  # this trip exists already (a retry with a new opId)
+                return None  # this trip exists already (a retry with a new opId)
             raise Rejected("TRIP_ID_TAKEN", "That trip id is already used. Generate a new UUID.")
 
         city = await self.db.scalar(
@@ -275,37 +352,52 @@ class SyncPushService:
             raise Rejected("TOO_MANY_TRIPS", f"You can have up to {MAX_LIVE_TRIPS} trips. Delete an old one first.")
 
         self.db.add(Trip(id=operation.trip_id, owner_id=self.user.id, city_id=operation.city_id, title=operation.title))
+        # The trip row first (the member row points at it), then its owner's membership.
+        await self.db.flush()
+        self.db.add(
+            TripMember(trip_id=operation.trip_id, user_id=self.user.id, role=TripRole.OWNER, joined_at=clock.utc_now())
+        )
+        return Activity(operation.trip_id, ActivityKind.TRIP_CREATED, {"title": operation.title})
+
+    async def _access(self, trip_id: uuid.UUID, need: Need, allow_deleted: bool = False):
+        """
+        TripAccess with the trip row LOCKED (SELECT ... FOR UPDATE) until
+        COMMIT: every change to this trip (its stops, its members) happens
+        one at a time. Its two "no"s become this operation's rejection.
+        """
+        try:
+            return await check_access(self.db, trip_id, self.user.id, need, lock=True, allow_deleted=allow_deleted)
+        except TripNotFound:
+            raise Rejected("TRIP_NOT_FOUND", "No such trip (or it was deleted, or you're not in it).")
+        except RoleTooLow as error:
+            raise Rejected("INSUFFICIENT_ROLE", error.message)
 
     async def _lock_live_trip(self, trip_id: uuid.UUID) -> Trip:
-        """
-        SELECT ... FOR UPDATE: the trip row stays locked until COMMIT, so
-        every change to this trip (and its stops) happens one at a time.
-        Not yours, unknown or deleted: all TRIP_NOT_FOUND (never reveal
-        that someone else's trip exists).
-        """
-        trip = await self.db.scalar(select(Trip).where(Trip.id == trip_id).with_for_update())
-        if trip is None or trip.owner_id != self.user.id or trip.deleted_at is not None:
-            raise Rejected("TRIP_NOT_FOUND", "No such trip (or it was deleted).")
-        return trip
+        """A live trip this traveller may EDIT, locked. Otherwise TRIP_NOT_FOUND or INSUFFICIENT_ROLE."""
+        access = await self._access(trip_id, Need.EDIT)
+        return access.trip
 
-    async def _delete_trip(self, operation: DeleteTripOp) -> None:
-        trip = await self.db.scalar(select(Trip).where(Trip.id == operation.trip_id).with_for_update())
-        if trip is None or trip.owner_id != self.user.id:
-            raise Rejected("TRIP_NOT_FOUND", "No such trip.")
-        if trip.deleted_at is None:
-            trip.deleted_at = clock.utc_now()
-        # The stops stay as they are: a deleted trip's stops are deleted with
-        # it as far as any reader is concerned (the pull reports them deleted).
+    async def _delete_trip(self, operation: DeleteTripOp) -> Activity | None:
+        """Only the OWNER. Already deleted: the wanted state (for members; strangers get TRIP_NOT_FOUND)."""
+        access = await self._access(operation.trip_id, Need.MANAGE, allow_deleted=True)
+        trip = access.trip
+        if trip.deleted_at is not None:
+            return None
+        trip.deleted_at = clock.utc_now()
+        # The stops (and members) stay as they are: a deleted trip's stops are
+        # deleted with it as far as any reader is concerned (the pull reports
+        # them deleted), and every member's phone gets the trip's tombstone.
+        return Activity(trip.id, ActivityKind.TRIP_DELETED, {"title": trip.title})
 
     # ------------------------------------------------------------------ stops
 
-    async def _add_stop(self, operation: AddStopOp) -> None:
+    async def _add_stop(self, operation: AddStopOp) -> Activity | None:
         trip = await self._lock_live_trip(operation.trip_id)
 
         existing = await self.db.get(TripStop, operation.stop_id)
         if existing is not None:
             if existing.trip_id == trip.id and existing.place_id == operation.place_id and existing.deleted_at is None:
-                return  # this stop exists already (a retry with a new opId)
+                return None  # this stop exists already (a retry with a new opId)
             raise Rejected("STOP_ID_TAKEN", "That stop id is already used. Generate a new UUID.")
 
         catalog = await self._catalog_place(operation.place_id)
@@ -333,32 +425,39 @@ class SyncPushService:
         self.db.add(stop)
         await self.db.flush()
         await self._rebalance_if_needed(trip.id, operation.sort_key)
+        return Activity(trip.id, ActivityKind.STOP_ADDED, _stop_data(stop))
 
     async def _lock_live_stop(self, stop_id: uuid.UUID) -> TripStop:
-        """Find the stop, lock ITS TRIP (the parent), then check both are live and yours."""
+        """Find the stop, lock ITS TRIP (the parent) with an EDIT check, then check the stop is live."""
         trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == stop_id))
         if trip_id is None:
             raise Rejected("STOP_NOT_FOUND", "No such stop.")
         try:
             await self._lock_live_trip(trip_id)
-        except Rejected:
-            raise Rejected("STOP_NOT_FOUND", "No such stop (or its trip was deleted).")
+        except Rejected as rejection:
+            if rejection.reason == "TRIP_NOT_FOUND":
+                raise Rejected("STOP_NOT_FOUND", "No such stop (or its trip was deleted).")
+            raise  # INSUFFICIENT_ROLE: a viewer can see the stop, so say why
         stop = await self.db.get(TripStop, stop_id, populate_existing=True)
         if stop.deleted_at is not None:
             raise Rejected("STOP_NOT_FOUND", "That stop was removed.")
         return stop
 
-    async def _remove_stop(self, operation: RemoveStopOp) -> None:
+    async def _remove_stop(self, operation: RemoveStopOp) -> Activity | None:
         trip_id = await self.db.scalar(select(TripStop.trip_id).where(TripStop.id == operation.stop_id))
         if trip_id is None:
             raise Rejected("STOP_NOT_FOUND", "No such stop.")
-        trip = await self.db.scalar(select(Trip).where(Trip.id == trip_id).with_for_update())
-        if trip.owner_id != self.user.id:
-            raise Rejected("STOP_NOT_FOUND", "No such stop.")
+        try:
+            access = await self._access(trip_id, Need.EDIT, allow_deleted=True)
+        except Rejected as rejection:
+            if rejection.reason == "TRIP_NOT_FOUND":
+                raise Rejected("STOP_NOT_FOUND", "No such stop.")
+            raise
         stop = await self.db.get(TripStop, operation.stop_id, populate_existing=True)
-        if stop.deleted_at is None and trip.deleted_at is None:
-            stop.deleted_at = clock.utc_now()
-        # Already removed, or the whole trip is deleted: the wanted state.
+        if stop.deleted_at is not None or access.trip.deleted_at is not None:
+            return None  # already removed, or the whole trip is deleted: the wanted state
+        stop.deleted_at = clock.utc_now()
+        return Activity(trip_id, ActivityKind.STOP_REMOVED, _stop_data(stop))
 
     async def _rebalance_if_needed(self, trip_id: uuid.UUID, new_key: str) -> None:
         """
@@ -375,6 +474,11 @@ class SyncPushService:
         fresh_keys = keys_for(len(stops))
         for index in range(len(stops)):
             stops[index].sort_key = fresh_keys[index]
+
+
+def _stop_data(stop: TripStop) -> dict:
+    """What a stop's history line needs: its name (a snapshot) and its id."""
+    return {"placeName": stop.name, "stopId": str(stop.id)}
 
 
 def _copy_snapshot(target: SavedPlace | TripStop, place: Place) -> None:

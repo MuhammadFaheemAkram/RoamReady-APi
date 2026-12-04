@@ -15,13 +15,16 @@
 - Plan **approved on 2026-12-04** with every recommended decision (the list at the end of this file).
 - **Phase 1 committed** (`1996e01`, 2026-12-04): PostGIS; accounts, devices, settings; the merged catalog (8 cities, 29 places) with per-city versions, ETags and 304s. See [PHASE_1_SUMMARY.md](PHASE_1_SUMMARY.md).
 - **Phase 2 committed** (`01884dc`, 2026-12-04): city bounds; nearby, locate, trigram search with a near-me bonus; measured at 1M places; Hypothesis property tests. See [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md).
-- **Phase 3 built** (2026-12-04, waiting for review):
-  - saved places, trips and stops (snapshots, tombstones, fractional sort keys);
-  - `POST /me/sync/push` (9 idempotent operations, per-operation results, trip locks);
-  - `GET /me/sync/pull` (a change log written by triggers; a `(txid, id)` cursor below `xmin`);
-  - read endpoints; the demo traveller's Lisbon trip.
+- **Phase 3 committed** (`719dd73`, 2026-12-04): saved places, trips and stops; idempotent sync push with trip locks; a pull cursor below `xmin`. See [PHASE_3_SUMMARY.md](PHASE_3_SUMMARY.md).
+- **Phase 4 committed** (2026-12-04):
+  - shared trips: members with roles, invite links stored as hashes, hand-over, remove, leave;
+  - one `TripAccess` check for every route and sync operation (a sweep test of every route × role);
+  - the pull delivers shared trips, member changes, a whole trip on join and its removal on leave;
+  - trip activity; the first worker (Redis + arq), with coalesced pushes behind `PUSH_PROVIDER=log`;
+  - `POST /me/deletion` with the hand-over to the longest-standing editor;
+  - concurrency tests: two editors offline pushing at once, removal vs edit.
 
-  227 tests. See [PHASE_3_SUMMARY.md](PHASE_3_SUMMARY.md).
+  289 tests. The RoamReady Firebase files are still to come (see the Phase 4 summary). See [PHASE_4_SUMMARY.md](PHASE_4_SUMMARY.md).
 
 ---
 

@@ -77,7 +77,9 @@ class SavedPlace(PlaceSnapshotMixin, TimestampMixin, Base):
 class Trip(TimestampMixin, Base):
     """
     An itinerary in ONE city (both apps only offer that city's places for a
-    trip). Phase 4 adds members (shared trips); Phase 5 adds dates.
+    trip). Phase 4: shared with other people through trip_members
+    (app/models/sharing.py); owner_id is the member with role OWNER.
+    Phase 5 adds dates.
     """
 
     __tablename__ = "trips"
@@ -88,6 +90,8 @@ class Trip(TimestampMixin, Base):
 
     # No default: the PHONE sends the id (see the module docstring).
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    # CASCADE: deleting an account deletes the trips it still owns. A SHARED
+    # trip is handed to an editor first (app/services/account_service.py).
     owner_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
     city_id: Mapped[str] = mapped_column(ForeignKey("cities.id", ondelete="RESTRICT"))
     title: Mapped[str] = mapped_column(String(80))

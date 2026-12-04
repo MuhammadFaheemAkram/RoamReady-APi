@@ -66,11 +66,20 @@ def apply_changes(local: dict, changes: list[dict]) -> dict:
     """
     What the app does with a pull: upsert each record, delete tombstones.
     `local` maps (entity, id) -> record. Returns it, for chaining.
+
+    Phase 4: a deleted TRIP takes its stops and members with it (the app's
+    foreign keys with ON DELETE CASCADE do the same): it may be a trip you
+    were removed from, whose stops will never get tombstones of their own.
     """
     for change in changes:
         key = (change["entity"], change["id"])
         if change["deleted"]:
             local.pop(key, None)
+            if change["entity"] == "TRIP":
+                for other_key in list(local):
+                    record = local[other_key]
+                    if other_key[0] in ("STOP", "MEMBER") and record["tripId"] == change["id"]:
+                        local.pop(other_key)
         else:
             local[key] = change["record"]
     return local

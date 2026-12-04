@@ -1,9 +1,11 @@
 """
-TripService: reading a traveller's own data (Phase 3).
+TripService: reading a traveller's own data (Phase 3), and the trips shared
+with them (Phase 4).
 
     GET /me/saved-places         newest first
-    GET /me/trips                newest first, with stop counts
-    GET /me/trips/{tripId}       the trip and its stops, in order
+    GET /me/trips                every trip you're a member of, newest first,
+                                 with stop counts, your role and the member count
+    GET /me/trips/{tripId}       the trip, its stops in order, and its members
 
 WRITES DON'T COME THROUGH HERE. Every change goes through ONE door, the
 sync push (app/services/sync_push.py), whether the phone is online or has
@@ -15,14 +17,12 @@ Also here: the functions that turn rows into records, shared with the pull.
 
 import uuid
 
-from sqlalchemy import Integer, and_, func, select
+from sqlalchemy import Integer, and_, case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.exceptions import NotFoundError
-from app.models import SavedPlace, Trip, TripStop, User
-from app.schemas.sync import SavedPlaceRecord, StopRecord, TripDetail, TripRecord, TripSummary
-
-TRIP_NOT_FOUND = "Trip not found."
+from app.models import SavedPlace, Trip, TripMember, TripRole, TripStop, User
+from app.schemas.sync import MemberRecord, SavedPlaceRecord, StopRecord, TripDetail, TripRecord, TripSummary
+from app.services.trip_access import Need, require_access
 
 
 def to_saved_place_record(saved: SavedPlace) -> SavedPlaceRecord:
@@ -41,9 +41,41 @@ def to_saved_place_record(saved: SavedPlace) -> SavedPlaceRecord:
     )
 
 
-def to_trip_record(trip: Trip) -> TripRecord:
+def to_trip_record(trip: Trip, role: TripRole) -> TripRecord:
+    """`role` is the READER's role: the same trip reads OWNER for Sara and EDITOR for Ali."""
     return TripRecord(
-        id=trip.id, city_id=trip.city_id, title=trip.title, created_at=trip.created_at, updated_at=trip.updated_at
+        id=trip.id,
+        city_id=trip.city_id,
+        title=trip.title,
+        owner_id=trip.owner_id,
+        role=role,
+        created_at=trip.created_at,
+        updated_at=trip.updated_at,
+    )
+
+
+def to_member_record(member: TripMember, name: str) -> MemberRecord:
+    return MemberRecord(
+        trip_id=member.trip_id, user_id=member.user_id, name=name, role=member.role, joined_at=member.joined_at
+    )
+
+
+def member_key(trip_id, user_id) -> str:
+    """A MEMBER change's id: the same text the database trigger writes (app/models/sharing.py)."""
+    return f"{trip_id}:{user_id}"
+
+
+def live_members_in_order(trip_ids: list[uuid.UUID]):
+    """
+    The statement for these trips' current members with their names: the
+    owner first, then by joining date. Rows of (TripMember, name).
+    """
+    owner_first = case((TripMember.role == TripRole.OWNER, 0), else_=1)
+    return (
+        select(TripMember, User.name)
+        .join(User, User.id == TripMember.user_id)
+        .where(TripMember.trip_id.in_(trip_ids), TripMember.removed_at.is_(None))
+        .order_by(TripMember.trip_id, owner_first, TripMember.joined_at, TripMember.user_id)
     )
 
 
@@ -93,48 +125,51 @@ class TripService:
         return records
 
     async def list_trips(self) -> list[TripSummary]:
-        """ONE query: the trips LEFT JOIN their live stops, counted per trip (GROUP BY)."""
+        """
+        ONE query: my live memberships JOIN their trips, LEFT JOIN the live
+        stops, counted per trip (GROUP BY). The member count is a correlated
+        subquery (one small index lookup per trip). Phase 3 read
+        `owner_id = me`; now a trip shared with you is listed like your own.
+        """
         live_stop = and_(TripStop.trip_id == Trip.id, TripStop.deleted_at.is_(None))
         stop_count = func.count(TripStop.id)
         # count(*) FILTER (WHERE visited): PostgreSQL's way to count a subset in the same pass.
         visited_count = func.count(TripStop.id).filter(TripStop.visited.is_(True))
+        other = TripMember.__table__.alias("other_member")
+        member_count = (
+            select(func.count())
+            .select_from(other)
+            .where(other.c.trip_id == Trip.id, other.c.removed_at.is_(None))
+            .scalar_subquery()
+        )
         statement = (
-            select(Trip, stop_count, func.cast(visited_count, Integer))
+            select(Trip, TripMember.role, stop_count, func.cast(visited_count, Integer), member_count)
+            .join(TripMember, TripMember.trip_id == Trip.id)
             .outerjoin(TripStop, live_stop)
-            .where(Trip.owner_id == self.user.id, Trip.deleted_at.is_(None))
-            .group_by(Trip.id)
+            .where(
+                TripMember.user_id == self.user.id,
+                TripMember.removed_at.is_(None),
+                Trip.deleted_at.is_(None),
+            )
+            .group_by(Trip.id, TripMember.role)
             .order_by(Trip.created_at.desc(), Trip.id)
         )
         summaries = []
-        for trip, stops, visited in (await self.db.execute(statement)).all():
+        for trip, role, stops, visited, members in (await self.db.execute(statement)).all():
+            record = to_trip_record(trip, role)
             summaries.append(
-                TripSummary(
-                    id=trip.id,
-                    city_id=trip.city_id,
-                    title=trip.title,
-                    created_at=trip.created_at,
-                    updated_at=trip.updated_at,
-                    stop_count=stops,
-                    visited_count=visited,
-                )
+                TripSummary(**record.model_dump(), stop_count=stops, visited_count=visited, member_count=members)
             )
         return summaries
 
     async def get_trip(self, trip_id: uuid.UUID) -> TripDetail:
-        """404 for a trip that doesn't exist, was deleted, or isn't yours (the same answer: don't reveal which)."""
-        trip = await self.db.scalar(
-            select(Trip).where(Trip.id == trip_id, Trip.owner_id == self.user.id, Trip.deleted_at.is_(None))
-        )
-        if trip is None:
-            raise NotFoundError(TRIP_NOT_FOUND)
+        """404 for a trip that doesn't exist, was deleted, or you're not in (the same answer: don't reveal which)."""
+        access = await require_access(self.db, trip_id, self.user.id, Need.VIEW)
         stops = []
-        for stop in (await self.db.scalars(live_stops_in_order(trip.id))).all():
+        for stop in (await self.db.scalars(live_stops_in_order(trip_id))).all():
             stops.append(to_stop_record(stop))
-        return TripDetail(
-            id=trip.id,
-            city_id=trip.city_id,
-            title=trip.title,
-            created_at=trip.created_at,
-            updated_at=trip.updated_at,
-            stops=stops,
-        )
+        members = []
+        for member, name in (await self.db.execute(live_members_in_order([trip_id]))).all():
+            members.append(to_member_record(member, name))
+        record = to_trip_record(access.trip, access.role)
+        return TripDetail(**record.model_dump(), stops=stops, members=members)

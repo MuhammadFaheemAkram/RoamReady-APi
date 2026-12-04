@@ -3,6 +3,7 @@ Application entry point.
 
 Run (project root, virtual env active):
     fastapi dev app/main.py --port 8010
+    arq app.jobs.worker.WorkerSettings        (Phase 4: the worker, for pushes)
 
 Docs:  http://127.0.0.1:8010/docs
 (8000 Movie, 8001 SpendWise, 8002 Evently, 8003/8005 fake push providers,
@@ -22,6 +23,7 @@ from app.api.router import api_router
 from app.api.routes import health
 from app.core.config import settings
 from app.core.database import engine
+from app.core.queue import close_queue
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import request_context_middleware
@@ -35,6 +37,7 @@ logger = logging.getLogger(__name__)
 async def lifespan(api: FastAPI) -> AsyncIterator[None]:
     """Startup before `yield`, shutdown after it."""
     yield  # the app serves requests while we're paused here
+    await close_queue()  # Phase 4: the Redis connection of the job queue, if one was opened
     await engine.dispose()
 
 

@@ -9,6 +9,9 @@ The `user_settings` table: ONE row per user, created with the account.
                     ("850 m", "0.5 mi"). The server always calculates in
                     METRES; the unit is only for display, so the apps can
                     format it themselves.
+    collaborator_alerts  Phase 4: push me when someone else changes a trip
+                    I share ("Ali added Belém Tower"). On by default; the
+                    app's switch turns it off on EVERY phone of the account.
 
 WHAT IS NOT HERE (and why)
 Look at the apps' Settings screens today: dark mode / theme, dynamic color,
@@ -28,7 +31,7 @@ The primary key IS the user id: one row per user, enforced for free.
 import uuid
 from typing import TYPE_CHECKING
 
-from sqlalchemy import Enum, ForeignKey, String
+from sqlalchemy import Boolean, Enum, ForeignKey, String, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin
@@ -50,5 +53,7 @@ class UserSettings(TimestampMixin, Base):
     distance_unit: Mapped[DistanceUnit] = mapped_column(
         Enum(DistanceUnit, name="distance_unit"), default=DistanceUnit.KM, server_default=DistanceUnit.KM.value
     )
+
+    collaborator_alerts: Mapped[bool] = mapped_column(Boolean, default=True, server_default=text("true"))
 
     user: Mapped["User"] = relationship(back_populates="settings", lazy="raise")

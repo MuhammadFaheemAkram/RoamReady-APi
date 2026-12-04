@@ -31,7 +31,7 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, Field, StringConstraints
 
 from app.domain.fractional_index import MAX_KEY_LENGTH, is_valid_key
-from app.models.enums import ChangeEntity, OperationStatus, PlaceCategory
+from app.models.enums import OperationStatus, PlaceCategory, TripRole
 from app.schemas.common import CamelModel, UtcDateTime
 
 MAX_OPERATIONS_PER_PUSH = 100
@@ -172,6 +172,11 @@ class TripRecord(CamelModel):
     id: uuid.UUID
     city_id: str
     title: str
+    owner_id: uuid.UUID
+    role: TripRole = Field(
+        description="YOUR role in this trip (Phase 4): OWNER, EDITOR or VIEWER. The app shows edit "
+        "controls only for OWNER / EDITOR, and Share / members management only for OWNER."
+    )
     created_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -185,6 +190,25 @@ class StopRecord(PlaceSnapshot):
     updated_at: UtcDateTime
 
 
+class MemberRecord(CamelModel):
+    """
+    One person in a trip (Phase 4). Key on the phone: (tripId, userId); the
+    change's `id` is "<tripId>:<userId>". No email: members see each other's
+    names only.
+    """
+
+    trip_id: uuid.UUID
+    user_id: uuid.UUID
+    name: str
+    role: TripRole
+    joined_at: UtcDateTime
+
+
+# What a Change can be about. (change_log also has TRIP_ACCESS rows, but the
+# pull turns those into TRIP / STOP / MEMBER changes: app/services/sync_pull.py.)
+ChangeKind = Literal["SAVED_PLACE", "TRIP", "STOP", "MEMBER"]
+
+
 class Change(CamelModel):
     """
     "This row is now like this" (or "this row is gone"). The app UPSERTS
@@ -192,10 +216,16 @@ class Change(CamelModel):
     change twice is harmless, which is what makes retries safe.
     """
 
-    entity: ChangeEntity
-    id: str = Field(description="The row's key: a placeId for SAVED_PLACE, a UUID for TRIP and STOP.")
-    deleted: bool
-    record: SavedPlaceRecord | TripRecord | StopRecord | None = Field(description="null when deleted.")
+    entity: ChangeKind
+    id: str = Field(
+        description="The row's key: a placeId for SAVED_PLACE, a UUID for TRIP and STOP, "
+        '"<tripId>:<userId>" for MEMBER.'
+    )
+    deleted: bool = Field(
+        description="Delete the row locally. A deleted TRIP also takes its stops and members "
+        "with it (the trip was deleted, or you are no longer in it)."
+    )
+    record: SavedPlaceRecord | TripRecord | StopRecord | MemberRecord | None = Field(description="null when deleted.")
 
 
 class PullResponse(CamelModel):
@@ -210,7 +240,9 @@ class PullResponse(CamelModel):
 class TripSummary(TripRecord):
     stop_count: int
     visited_count: int
+    member_count: int = Field(description="1 = not shared (just you).")
 
 
 class TripDetail(TripRecord):
     stops: list[StopRecord] = Field(description="In order.")
+    members: list[MemberRecord] = Field(description="The owner first, then by joining date.")

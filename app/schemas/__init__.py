@@ -7,8 +7,28 @@ from app.schemas.geo import CitySearchHit, LocateMatch, LocateResponse, NearbyPl
 from app.schemas.health import HealthResponse, ReadyResponse
 from app.schemas.me import MeResponse, MeUpdate
 from app.schemas.settings import SettingsResponse, SettingsUpdate
+from app.schemas.sharing import (
+    ActivityPage,
+    DeletionRequest,
+    InviteAccepted,
+    InviteCreate,
+    InviteCreated,
+    InvitePreview,
+    InviteResponse,
+    InviteTokenBody,
+    MemberRoleUpdate,
+)
 
 __all__ = [
+    "ActivityPage",
+    "DeletionRequest",
+    "InviteAccepted",
+    "InviteCreate",
+    "InviteCreated",
+    "InvitePreview",
+    "InviteResponse",
+    "InviteTokenBody",
+    "MemberRoleUpdate",
     "CityResponse",
     "CitySearchHit",
     "DeviceRegister",

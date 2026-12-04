@@ -12,6 +12,9 @@ from app.schemas.common import CamelModel, TimeZoneName
 class SettingsResponse(CamelModel):
     time_zone: str = Field(examples=["Asia/Karachi"])
     distance_unit: DistanceUnit = Field(description="KM or MI: how the apps show distances. The API always sends METRES.")
+    collaborator_alerts: bool = Field(
+        description="Phase 4: push me when someone else changes a trip I share. On every phone of the account."
+    )
 
 
 class SettingsUpdate(CamelModel):
@@ -28,8 +31,9 @@ class SettingsUpdate(CamelModel):
 
     time_zone: TimeZoneName = Field(default=None, examples=["Asia/Karachi"])
     distance_unit: DistanceUnit = Field(default=None, examples=["MI"])
+    collaborator_alerts: bool = Field(default=None, examples=[False])
 
-    @field_validator("time_zone", "distance_unit", mode="before")
+    @field_validator("time_zone", "distance_unit", "collaborator_alerts", mode="before")
     @classmethod
     def not_null_when_sent(cls, value):
         # Runs only for fields that were sent. Sent as null -> refuse, with

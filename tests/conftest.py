@@ -15,8 +15,14 @@ Clients:
   client          anonymous
   user_client     sara@example.com
   other_client    omar@example.com
+  third_client    ali@example.com (Phase 4: a trip needs three people to test roles)
   query_counter   counts SQL statements
   imported        imports the real content/ files (catalog version 1)
+
+Phase 4 (autouse: no test ever reaches Redis or Firebase):
+  recorded_jobs   every queue.enqueue() is recorded instead of sent to Redis
+  push_sender     every push goes to a FakePushSender (can fake dead tokens, FCM down)
+  worker_ctx      what the arq worker passes a job: run jobs directly in a test
 """
 
 import asyncio
@@ -30,6 +36,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from app.core.config import PROJECT_ROOT, settings
 
 import app.core.clock as clock_module  # noqa: E402
+import app.core.push as push_module  # noqa: E402
+import app.core.queue as queue_module  # noqa: E402
 from app.core.database import create_db_engine, get_db  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.domain.content import Content, load_content  # noqa: E402
@@ -117,9 +125,92 @@ async def clean_tables():
         await connection.execute(
             text(
                 "TRUNCATE users, user_settings, refresh_tokens, devices, rate_limit_counters, "
-                "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations CASCADE"
+                "places, cities, catalog_state, saved_places, trips, trip_stops, change_log, sync_operations, "
+                "trip_members, trip_invites, trip_activity CASCADE"
             )
         )
+
+
+# The real enqueue, kept for the one test that checks "Redis is down" (test_trip_push.py).
+REAL_ENQUEUE = queue_module.enqueue
+
+
+class RecordedJobs:
+    """Stands in for app.core.queue.enqueue: remembers (function, args, job_id, defer) and says "queued"."""
+
+    def __init__(self):
+        self.jobs: list[tuple[str, tuple, str, float]] = []
+
+    async def enqueue(self, function: str, *args: object, job_id: str, defer_seconds: float = 0) -> bool:
+        self.jobs.append((function, args, job_id, defer_seconds))
+        return True
+
+    def job_ids(self) -> list[str]:
+        ids = []
+        for job in self.jobs:
+            ids.append(job[2])
+        return ids
+
+    def unique_ids(self) -> set[str]:
+        """What Redis would really hold: arq ignores a job id it already has."""
+        return set(self.job_ids())
+
+
+@pytest.fixture(autouse=True)
+def recorded_jobs(monkeypatch) -> RecordedJobs:
+    recorder = RecordedJobs()
+    monkeypatch.setattr(queue_module, "enqueue", recorder.enqueue)
+    return recorder
+
+
+class FakePushSender:
+    """
+    Stands in for FCM. Records every message; `dead_tokens` answer
+    UNREGISTERED, and `temporarily_down = True` makes every send a retryable failure.
+    """
+
+    def __init__(self):
+        self.sent: list = []
+        self.dead_tokens: set[str] = set()
+        self.temporarily_down = False
+        self.calls = 0
+
+    async def send(self, messages):
+        from app.core.push import PushResult
+
+        self.calls = self.calls + 1
+        results = []
+        for message in messages:
+            if message.token in self.dead_tokens:
+                results.append(PushResult(token=message.token, ok=False, dead_token=True, error="UnregisteredError"))
+            elif self.temporarily_down:
+                results.append(PushResult(token=message.token, ok=False, retry=True, error="UnavailableError"))
+            else:
+                self.sent.append(message)
+                results.append(PushResult(token=message.token, ok=True))
+        return results
+
+    def bodies(self) -> list[str]:
+        bodies = []
+        for message in self.sent:
+            bodies.append(message.body)
+        return bodies
+
+
+@pytest.fixture(autouse=True)
+def push_sender(monkeypatch) -> FakePushSender:
+    import app.services.push_delivery as delivery_module
+
+    sender = FakePushSender()
+    monkeypatch.setattr(push_module, "_sender", sender)
+    monkeypatch.setattr(delivery_module, "RETRY_DELAY_SECONDS", 0)
+    return sender
+
+
+@pytest.fixture
+def worker_ctx(push_sender) -> dict:
+    """The ctx arq gives a job, pointed at the test database and the fake sender."""
+    return {"sessions": TestSessionLocal, "push": push_sender}
 
 
 async def override_get_db():
@@ -186,6 +277,15 @@ async def other_client(client):
     """Omar, a second account."""
     await create_user("omar@example.com", name="Omar Khan")
     tokens = await login(client, "omar@example.com")
+    async with make_client(bearer(tokens)) as logged_in:
+        yield logged_in
+
+
+@pytest.fixture
+async def third_client(client):
+    """Ali, a third account."""
+    await create_user("ali@example.com", name="Ali Raza")
+    tokens = await login(client, "ali@example.com")
     async with make_client(bearer(tokens)) as logged_in:
         yield logged_in
 

@@ -41,12 +41,16 @@ async def test_a_new_phone_gets_everything_in_a_usable_order(user_client, import
     )
     page = await pull(user_client)
     assert page["hasMore"] is False
+    owner_id = await sara_id()
     assert summary(page["changes"]) == [
         ("SAVED_PLACE", "belem-tower", False),
         ("TRIP", trip_id, False),  # the trip before its stop
+        ("MEMBER", f"{trip_id}:{owner_id}", False),  # Phase 4: Sara, its owner
         ("STOP", stop_id, False),
     ]
-    stop = page["changes"][2]["record"]
+    assert page["changes"][1]["record"]["role"] == "OWNER"
+    assert page["changes"][2]["record"]["name"] == "Sara Ahmed"
+    stop = page["changes"][3]["record"]
     assert stop["tripId"] == trip_id
     assert stop["sortKey"] == "V"
     assert stop["name"] == "Belém Tower"
@@ -141,7 +145,7 @@ async def test_paging_gives_the_same_result_as_one_big_page(user_client, importe
         cursor = page["cursor"]
         if not page["hasMore"]:
             break
-    assert len(pages) == 4  # 7 changes, 2 per page
+    assert len(pages) == 4  # 8 changes (7 + the owner's membership), 2 per page
     small_pages = []
     for page in pages:
         small_pages.extend(page["changes"])
@@ -175,8 +179,8 @@ async def test_pull_costs_the_same_queries_for_3_or_20_changes(user_client, impo
     await push(user_client, *operations)
     many_queries, many_changes = await queries_for_a_full_pull()
 
-    assert few_changes == 3
-    assert many_changes == 3 + len(operations)
+    assert few_changes == 4  # + the trip's owner membership (Phase 4)
+    assert many_changes == 4 + len(operations) + 4  # + the 4 new trips' memberships
     # One query per KIND of row, never one per row (no N+1).
     assert many_queries == few_queries
 
@@ -201,10 +205,23 @@ async def test_a_cursor_from_the_future_means_start_again(user_client):
 
 
 async def insert_trip(connection, trip_id: str, owner_id: str, title: str) -> None:
+    """A trip and its owner's membership (Phase 4: the pull reads the trips you're a MEMBER of)."""
     await connection.execute(
         text("INSERT INTO trips (id, owner_id, city_id, title) VALUES (:id, :owner, 'lisbon', :title)"),
         {"id": trip_id, "owner": owner_id, "title": title},
     )
+    await connection.execute(
+        text("INSERT INTO trip_members (trip_id, user_id, role, joined_at) VALUES (:id, :owner, 'OWNER', now())"),
+        {"id": trip_id, "owner": owner_id},
+    )
+
+
+def trips_only(changes: list[dict]) -> list[dict]:
+    trips = []
+    for change in changes:
+        if change["entity"] == "TRIP":
+            trips.append(change)
+    return trips
 
 
 async def test_a_slow_commit_is_never_skipped(user_client, imported):
@@ -228,7 +245,7 @@ async def test_a_slow_commit_is_never_skipped(user_client, imported):
         async with fast.begin():
             await insert_trip(fast, fast_trip, owner, "Fast")
 
-        ids = (await fast.execute(text("SELECT entity_key, id FROM change_log ORDER BY id"))).all()
+        ids = (await fast.execute(text("SELECT entity_key, id FROM change_log WHERE entity = 'TRIP' ORDER BY id"))).all()
         # Only B's row is visible yet, and its id is BIGGER than A's (A's is
         # still uncommitted, so we see just one row, id >= 2).
         assert [row.entity_key for row in ids] == [fast_trip]
@@ -237,7 +254,7 @@ async def test_a_slow_commit_is_never_skipped(user_client, imported):
         await slow_transaction.commit()
 
     after = await pull(user_client, while_slow_runs["cursor"])
-    delivered = summary(while_slow_runs["changes"] + after["changes"])
+    delivered = summary(trips_only(while_slow_runs["changes"] + after["changes"]))
     # 1. Nothing lost: both trips reached the phone.
     assert delivered == [("TRIP", slow_trip, False), ("TRIP", fast_trip, False)]
     # 2. How: B was held back while A ran (A might still have written rows
@@ -267,7 +284,7 @@ async def test_an_older_transaction_writing_last_comes_first(user_client, import
         await early_transaction.commit()
 
     after = await pull(user_client, while_early_runs["cursor"])
-    delivered = summary(while_early_runs["changes"] + after["changes"])
+    delivered = summary(trips_only(while_early_runs["changes"] + after["changes"]))
     assert delivered == [("TRIP", early_trip, False), ("TRIP", late_trip, False)]
     assert while_early_runs["changes"] == []
 
@@ -307,7 +324,8 @@ async def test_two_phones_pushing_and_pulling_at_once_converge(user_client, impo
     for local in (phone_a, phone_b):
         local_titles = {}
         for (entity, key), record in local.items():
-            assert entity == "TRIP"
-            local_titles[key] = record["title"]
+            assert entity in ("TRIP", "MEMBER")
+            if entity == "TRIP":
+                local_titles[key] = record["title"]
         assert local_titles == server_titles
     assert len(server_titles) == 4

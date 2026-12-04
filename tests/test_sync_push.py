@@ -309,7 +309,7 @@ async def test_every_change_is_logged_and_no_change_is_not(user_client, imported
     trip_id = new_id()
     stop_id = new_id()
     await push(user_client, create_trip(trip_id), add_stop(stop_id, trip_id, "belem-tower", "V"))
-    assert await count(ChangeLog) == 2
+    assert await count(ChangeLog) == 3  # the trip, its owner's membership (Phase 4), the stop
 
     # The same values again: no UPDATE row changed, nothing logged.
     await push(
@@ -317,10 +317,10 @@ async def test_every_change_is_logged_and_no_change_is_not(user_client, imported
         op("RENAME_TRIP", tripId=trip_id, title="Lisbon weekend"),
         op("SET_STOP_VISITED", stopId=stop_id, visited=False),
     )
-    assert await count(ChangeLog) == 2
+    assert await count(ChangeLog) == 3
 
     await push(user_client, op("SET_STOP_VISITED", stopId=stop_id, visited=True))
-    assert await count(ChangeLog) == 3
+    assert await count(ChangeLog) == 4
 
 
 async def test_the_trigger_logs_writes_that_skip_the_service(user_client, imported):
@@ -330,7 +330,11 @@ async def test_the_trigger_logs_writes_that_skip_the_service(user_client, import
     async with TestSessionLocal() as session:
         await session.execute(text("UPDATE trips SET title = 'Fixed by hand' WHERE id = :id"), {"id": trip_id})
         await session.commit()
-        entities = (await session.execute(text("SELECT entity::text, entity_key FROM change_log ORDER BY id"))).all()
+        entities = (
+            await session.execute(
+                text("SELECT entity::text, entity_key FROM change_log WHERE entity = 'TRIP' ORDER BY id")
+            )
+        ).all()
     assert [tuple(row) for row in entities] == [("TRIP", trip_id), ("TRIP", trip_id)]
 
 
@@ -344,7 +348,7 @@ async def test_one_push_is_one_transaction_id(user_client, imported):
     )
     async with TestSessionLocal() as session:
         txids = (await session.scalars(select(ChangeLog.txid))).all()
-    assert len(txids) == 3
+    assert len(txids) == 4  # trip, owner membership, stop, saved place
     assert len(set(txids)) == 1
 
 
@@ -434,4 +438,4 @@ async def test_the_same_push_arriving_twice_at_once(user_client, imported):
     assert first == second
     assert statuses(first) == ["APPLIED", "APPLIED"]
     assert await count(TripStop) == 1
-    assert await count(ChangeLog) == 2
+    assert await count(ChangeLog) == 3  # trip, owner membership, stop

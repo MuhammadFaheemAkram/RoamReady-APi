@@ -35,7 +35,8 @@ async def push(body: PushRequest, service: SyncPushServiceDep):
 
     Reasons: `PLACE_NOT_FOUND`, `CITY_NOT_FOUND`, `TRIP_NOT_FOUND`, `STOP_NOT_FOUND`,
     `TRIP_ID_TAKEN`, `STOP_ID_TAKEN`, `PLACE_IN_OTHER_CITY`, `DUPLICATE_PLACE`,
-    `TRIP_FULL`, `TOO_MANY_TRIPS`, `TOO_MANY_SAVED_PLACES`, `OP_ID_REUSED`, `CONFLICT`.
+    `TRIP_FULL`, `TOO_MANY_TRIPS`, `TOO_MANY_SAVED_PLACES`, `OP_ID_REUSED`, `CONFLICT`,
+    and (Phase 4, shared trips) `INSUFFICIENT_ROLE`: a viewer editing, or an editor deleting the trip.
 
     **422** a malformed operation (unknown `type`, a missing field, an invalid
     `sortKey`, more than 100 operations): nothing is applied.

@@ -2,7 +2,7 @@
 
 The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioProjects/RoamReady`, iOS: `~/BitFuse/iOS/RoamReady`). It is the 7th backend in this learning series, and the first with **maps**: every city and place has real coordinates, stored with **PostGIS**.
 
-- **Stack:** async FastAPI, SQLAlchemy 2 (`AsyncSession`, asyncpg), Alembic, PostgreSQL 18 + PostGIS 3.6, pytest. It is the same stack as Evently, Momentum, ConnectHub and DevJourney.
+- **Stack:** async FastAPI, SQLAlchemy 2 (`AsyncSession`, asyncpg), Alembic, PostgreSQL 18 + PostGIS 3.6, Redis + arq (from Phase 4), pytest. It is the same stack as Evently, Momentum, ConnectHub and DevJourney.
 - **Port:** 8010.
 - **Plan:** [docs/ROADMAP.md](docs/ROADMAP.md) has 8 backend phases, then the Android and iOS integrations (7A/7B).
 
@@ -17,11 +17,19 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - one search box for cities and places that forgives typos and accents and prefers what's near you;
 - measured on 1M generated places, and checked with Hypothesis property tests.
 
-**Phase 3 (this version):**
+**Phase 3:**
 - your own saved places and trips (stops in order, ticked as visited), following you to any phone;
 - offline sync: the app pushes what it did (operations, safe to retry) and pulls what changed (a cursor that never skips a change);
 - stop order with sort keys, so two people moving stops offline never collide;
 - the demo traveller has a Lisbon trip.
+
+**Phase 4 (this version):**
+- shared trips: invite people with a link, as editors or viewers; change roles, hand a trip over, remove people, leave;
+- one permission check for every route and every sync operation;
+- the pull brings other people's edits, a whole trip when you join, and its removal when you leave;
+- a trip's activity ("Ali added Belém Tower") and a push to the others, at most one per trip every 5 minutes (the first worker: Redis + arq, FCM behind `PUSH_PROVIDER`);
+- account deletion that hands shared trips to an editor;
+- a second demo traveller shares the Lisbon trip.
 
 ---
 
@@ -121,6 +129,15 @@ psql -h localhost -d roamready_test_db -c "CREATE EXTENSION postgis; CREATE EXTE
 
 **`.env`** (git-ignored) holds `DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET_KEY` (32+ characters) and `DEMO_USER_PASSWORD`.
 
+**Redis** (Phase 4) must be running on `localhost:6379` (`brew services start redis`). RoamReady uses database 6 (`REDIS_URL`); the tests never touch Redis.
+
+**Push** (Phase 4). The default `PUSH_PROVIDER=log` writes every push to the worker's log. For real Android pushes, put the RoamReady Firebase project's service-account key in `secrets/` (git-ignored) and set, in `.env`:
+
+```text
+PUSH_PROVIDER=fcm
+FIREBASE_CREDENTIALS_FILE=secrets/firebase-service-account.json
+```
+
 ### Run
 
 ```bash
@@ -135,7 +152,23 @@ psql -h localhost -d roamready_test_db -c "CREATE EXTENSION postgis; CREATE EXTE
 .venv/bin/uvicorn app.main:app --port 8010
 ```
 
-Open http://127.0.0.1:8010/docs. The demo traveller is `demo@roamready.app`, with the password `DEMO_USER_PASSWORD` from `.env`.
+The worker (Phase 4: trip pushes), in a second terminal:
+
+```bash
+.venv/bin/arq app.jobs.worker.WorkerSettings
+```
+
+Open http://127.0.0.1:8010/docs. The demo travellers are `demo@roamready.app` (owns "Lisbon weekend") and `friend@roamready.app` (an editor of it), both with the password `DEMO_USER_PASSWORD` from `.env`.
+
+Check the Firebase key (a dry run that sends nothing), or send one real push to a phone:
+
+```bash
+.venv/bin/python -m scripts.check_fcm
+```
+
+```bash
+.venv/bin/python -m scripts.check_fcm --token <the FCM token from the app's log>
+```
 
 ### Content and tests
 
@@ -163,7 +196,7 @@ Measure the spatial and trigram indexes on 1M generated places (uses the TEST da
 
 ---
 
-## API (Phases 1–3)
+## API (Phases 1–4)
 
 All under `/api/v1`.
 
@@ -175,7 +208,8 @@ All under `/api/v1`.
 | POST | `/auth/logout` | no | end this login, forget its device |
 | GET / PATCH | `/me` | yes | your account / your display name |
 | GET / PUT / DELETE | `/me/devices/...` | yes | the installations you're logged in on (+ push token, used from Phase 4) |
-| GET / PATCH | `/settings` | yes | `timeZone`, `distanceUnit` (KM / MI) |
+| GET / PATCH | `/settings` | yes | `timeZone`, `distanceUnit` (KM / MI), `collaboratorAlerts` (Phase 4) |
+| POST | `/me/deletion` | yes | `{password}` → 204; shared trips pass to an editor (Phase 4) |
 | GET | `/cities` | no | every city, A to Z, with `placeCount` and `version` |
 | GET | `/cities/{cityId}` | no | one city |
 | GET | `/cities/{cityId}/places` | no | its places, best rated first; `?category=FOOD` |
@@ -191,8 +225,25 @@ All under `/api/v1`.
 | POST | `/me/sync/push` | up to 100 operations (`SAVE_PLACE`, `CREATE_TRIP`, `ADD_STOP`, `MOVE_STOP`, ...), each answered `APPLIED` or `REJECTED` + a reason |
 | GET | `/me/sync/pull` | `?cursor=&limit=200` → `{changes: [{entity, id, deleted, record}], cursor, hasMore}` |
 | GET | `/me/saved-places` | your saved places, newest first |
-| GET | `/me/trips` | your trips, with `stopCount` and `visitedCount` |
-| GET | `/me/trips/{tripId}` | one trip and its stops, in order |
+| GET | `/me/trips` | every trip you're in, with `role`, `stopCount`, `visitedCount`, `memberCount` |
+| GET | `/me/trips/{tripId}` | one trip, its stops in order, and its members |
+
+**Shared trips (Phase 4):** who may do what is in brackets; strangers always get 404.
+
+| Method | Path | What |
+| --- | --- | --- |
+| POST | `/me/trips/{id}/invites` | (owner) `{role, maxUses, expiresInDays}` → 201 `{token, url}`, shown once |
+| GET | `/me/trips/{id}/invites` | (owner) the links that still work |
+| DELETE | `/me/trips/{id}/invites/{inviteId}` | (owner) revoke |
+| POST | `/invites/preview` | `{token}` → trip, city, inviter, role |
+| POST | `/invites/accept` | `{token}` → `{tripId, role, alreadyMember}` |
+| GET | `/me/trips/{id}/members` | (member) owner first, then by joining date |
+| PATCH | `/me/trips/{id}/members/{userId}` | (owner) `{role}`; `OWNER` hands the trip over |
+| DELETE | `/me/trips/{id}/members/{userId}` | (owner) remove someone |
+| POST | `/me/trips/{id}/leave` | (editor, viewer) leave |
+| GET | `/me/trips/{id}/activity` | (member) `?before=&limit=30` → newest first, each with a `text` |
+
+Viewers can't push trip changes (`INSUFFICIENT_ROLE`); only the owner can `DELETE_TRIP`. The pull includes other members' edits, `MEMBER` changes, and a `TRIP` with `deleted: true` for a trip you're no longer in (drop its stops and members too).
 
 ```json
 POST /api/v1/me/sync/push
@@ -223,22 +274,28 @@ roamready-api/
 │   │   ├── deps.py              dependency injection: DB session, current user, services
 │   │   ├── router.py            all /api/v1 routers + their documented errors
 │   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
-│   │                            trips (reads), sync (push, pull), health
+│   │                            trips (reads), sync (push, pull), sharing (Phase 4), health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
-│   │                            middleware, the clock, HTTP caching (http_cache.py)
+│   │                            middleware, the clock, HTTP caching (http_cache.py),
+│   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4)
 │   ├── domain/
 │   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
 │   │   ├── geo.py               haversine distance in plain Python
-│   │   └── fractional_index.py  sort keys for stop order (pure)
+│   │   ├── fractional_index.py  sort keys for stop order (pure)
+│   │   └── activity.py          the words of trip activity and pushes (pure)
+│   ├── jobs/                    the arq worker and its jobs (Phase 4: trip pushes)
 │   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type;
-│   │                            trip.py + sync.py = your data, the change log and its triggers
+│   │                            trip.py + sync.py = your data, the change log and its triggers;
+│   │                            sharing.py = members, invites, activity
 │   ├── repositories/            queries for users, refresh tokens, devices
 │   ├── schemas/                 request/response shapes (camelCase JSON)
 │   └── services/                auth, account, devices, catalog reads, catalog import,
-│                                geo (nearby, locate), search, trips, sync_push, sync_pull
+│                                geo (nearby, locate), search, trips, sync_push, sync_pull,
+│                                trip_access (THE permission check), sharing, trip_notify,
+│                                push_delivery
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
-├── scripts/                     import_content, seed_demo_data, measure_geo
+├── scripts/                     import_content, seed_demo_data, measure_geo, check_fcm
 ├── tests/                       pytest, against a real PostgreSQL + PostGIS test database
 └── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
@@ -346,6 +403,28 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 | The change log written by triggers | No code path can forget to log; a no-change update logs nothing |
 | Pull cursor = (transaction id, log id), only below `xmin` | Rows appear in commit order, not id order; this cursor never skips a slow commit |
 
+## Design Decisions (Phase 4)
+
+| Decision | Why |
+| --- | --- |
+| The owner is a `trip_members` row too | "My trips" = my memberships; the member list shows everyone the same way |
+| One `TripAccess` check, VIEW / EDIT / MANAGE | One place to get right; a sweep test covers every route × role |
+| 404 for strangers, 403 `INSUFFICIENT_ROLE` for members | Don't reveal a trip exists; do explain a refusal to someone who can see it |
+| Lock the trip, then read the membership | A removal and an edit by the removed person can't interleave |
+| Only the owner manages people | Simple and predictable; editors plan, the owner decides who's in |
+| Invite token: 256 random bits, stored as SHA-256 | A leaked table opens nothing; a fast hash is enough for an unguessable token |
+| The token in the JSON body, not the URL path | Paths end up in access logs |
+| Accepting twice, or as a member, uses nothing | Tapping the link again is harmless |
+| Removed members are tombstones | Their phones and the others' must hear about it |
+| `TRIP_ACCESS` (user scope) next to `MEMBER` (trip scope) | A removed member can't read the trip scope; a new member's cursor is past the trip's history |
+| Joining sends the trip's current state | Replaying history older than your cursor is impossible; the state is what you need |
+| Activity written with the change, in the same savepoint | A refused operation leaves no history; history can't disagree with the data |
+| Coalesced pushes: one job id per trip per 5-minute window | Twelve edits, one notification |
+| The push job reads activity + a bookmark, not its arguments | Duplicate or lost jobs can't double-send or lose news |
+| Best-effort enqueue | Redis down = no push, never a failed edit |
+| Deletion in one transaction, not a job | The data is small and bounded; the hand-over must happen together with the deletion |
+| Heir = the longest-standing EDITOR; viewers-only = delete | Editors already plan the trip; viewers were only reading it |
+
 ---
 
 ## Exercises
@@ -360,3 +439,6 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 8. (Phase 3) Log in as the demo traveller in `/docs`, pull, then push a `MOVE_STOP` that puts Gulbenkian first (which key goes before "V"?). Pull again with your cursor.
 9. (Phase 3) In two psql windows, reproduce `test_a_slow_commit_is_never_skipped` by hand: `BEGIN; INSERT INTO trips ...` in one, insert and commit in the other, then `SELECT pg_snapshot_xmin(pg_current_snapshot()), txid, id FROM change_log`.
 10. (Phase 3) Remove `.with_for_update()` from `_lock_live_trip` and run `pytest -k racing`. Then read the `slow_add_stop` fixture and explain why it's needed.
+11. (Phase 4) Log in as `demo@` and `friend@` in two `/docs` tabs. As the friend, push a `RENAME_TRIP` for "Lisbon weekend"; as the demo, pull and read `GET /me/trips/{id}/activity`. Then make the friend a VIEWER and push again. Which reason do you get?
+12. (Phase 4) In `app/services/trip_access.py`, change `if lock:` to `if False:` and run `pytest tests/test_shared_trips_concurrency.py`. Read the `AccessGate` docstring: why does the test fail every time now, instead of 1 run in 3?
+13. (Phase 4) In psql, `SELECT entity, entity_key, user_id IS NOT NULL AS user_scope FROM change_log ORDER BY id DESC LIMIT 6` after someone joins a trip. Which row does the joiner's pull read, and which do the others' pulls read?
