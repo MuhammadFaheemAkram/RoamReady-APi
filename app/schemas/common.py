@@ -15,11 +15,11 @@ CALENDAR days in the city's time zone, not instants, so they travel as
 "YYYY-MM-DD" without a Z.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Annotated
 from zoneinfo import available_timezones
 
-from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, PlainSerializer, StringConstraints
+from pydantic import AfterValidator, AwareDatetime, BaseModel, BeforeValidator, ConfigDict, PlainSerializer, StrictBool, StringConstraints
 from pydantic.alias_generators import to_camel
 
 
@@ -79,6 +79,39 @@ def _refuse_numbers(value: object) -> object:
 
 
 ClientDateTime = Annotated[AwareDatetime, BeforeValidator(_refuse_numbers)]
+
+
+# The same for a calendar DATE (Phase 8): Pydantic reads 0 as 1970-01-01.
+def _refuse_numbers_for_a_date(value: object) -> object:
+    if isinstance(value, int | float) or (isinstance(value, str) and _looks_like_a_number(value)):
+        raise ValueError('Use a calendar date, e.g. "2027-05-12"')
+    return value
+
+
+NotANumberDate = BeforeValidator(_refuse_numbers_for_a_date)  # after any Field(ge=, le=): see NotABoolean
+ClientDate = Annotated[date, NotANumberDate]
+
+# In: true or false, and nothing else (Phase 8). Pydantic on its own reads
+# 0, 1, "yes", "off" as booleans: {"tripReminders": 0} was quietly accepted
+# (Schemathesis: "schema-violating request accepted"). The schema says
+# boolean, so the API now says so too.
+ClientBool = StrictBool
+
+
+# A NUMBER, and not a boolean (Phase 8): `true` is an int in Python, so
+# Pydantic read {"longitude": false} as 0.0, a place in the Gulf of Guinea.
+# Not StrictFloat: that would refuse 38 (a JSON integer) as a latitude.
+def _refuse_booleans(value: object) -> object:
+    if isinstance(value, bool):
+        raise ValueError("Use a number, not true/false")
+    return value
+
+
+# The marker goes AFTER any Field(ge=..., le=...) in an Annotated: Pydantic
+# then still documents them as minimum / maximum (put first, the schema got
+# raw "ge" / "le" keys that no client understands; the check itself worked).
+NotABoolean = BeforeValidator(_refuse_booleans)
+ClientFloat = Annotated[float, NotABoolean]
 
 
 # Loaded once: the set of IANA names this Python knows ("Asia/Karachi", ...).

@@ -49,3 +49,13 @@ arq==0.28.0
 # DevJourney. The official Admin SDK: OAuth with the service-account key, the
 # FCM v1 message format, typed errors and send_each_async.
 firebase-admin==7.8.0
+
+# Phase 8: OpenTelemetry TRACING (off by default; on in Docker Compose), as in
+# DevJourney: a request, its SQL, Redis, the job it queued, and (new here) the
+# job's OUTGOING HTTP calls to Overpass, as one tree of timed spans in Jaeger.
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
+opentelemetry-instrumentation-fastapi==0.66b3
+opentelemetry-instrumentation-sqlalchemy==0.66b3
+opentelemetry-instrumentation-redis==0.66b3
+opentelemetry-instrumentation-httpx==0.66b3

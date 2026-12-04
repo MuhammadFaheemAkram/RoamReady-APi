@@ -25,6 +25,7 @@ from typing import Annotated
 from fastapi import APIRouter, Query, status
 
 from app.api.deps import SharingServiceDep
+from app.api.params import PageBefore
 from app.schemas import (
     ActivityPage,
     InviteAccepted,
@@ -118,7 +119,7 @@ async def leave_trip(trip_id: uuid.UUID, service: SharingServiceDep):
 async def trip_activity(
     trip_id: uuid.UUID,
     service: SharingServiceDep,
-    before: Annotated[int | None, Query(ge=1, description="nextBefore from the previous page.")] = None,
+    before: PageBefore = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ):
     """The trip's history, newest first: "Ali added Belém Tower". Any member."""

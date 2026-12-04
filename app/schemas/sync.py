@@ -36,7 +36,7 @@ operations (without opIds): the app adds an opId to each and pushes them.
 """
 
 import uuid
-from datetime import date, datetime
+from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field, StringConstraints, model_validator
@@ -44,7 +44,7 @@ from pydantic import AfterValidator, Field, StringConstraints, model_validator
 from app.domain.fractional_index import MAX_KEY_LENGTH, is_valid_key
 from app.domain.trip_days import MAX_TRIP_DAYS, TripStatus
 from app.models.enums import OperationStatus, PlaceCategory, TripRole
-from app.schemas.common import CamelModel, UtcDateTime
+from app.schemas.common import CamelModel, ClientBool, ClientDateTime, NotANumberDate, UtcDateTime
 
 MAX_OPERATIONS_PER_PUSH = 100
 
@@ -54,7 +54,7 @@ TripTitle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1
 DayIndex = Annotated[int, Field(ge=1, le=MAX_TRIP_DAYS, examples=[2])]
 StopNote = Annotated[str, StringConstraints(strip_whitespace=True, max_length=500)]
 # A sanity range: a typo like year 20027 is an app bug (422), not a trip.
-TripDate = Annotated[date, Field(ge=date(2000, 1, 1), le=date(2100, 12, 31), examples=["2027-05-12"])]
+TripDate = Annotated[date, Field(ge=date(2000, 1, 1), le=date(2100, 12, 31), examples=["2027-05-12"]), NotANumberDate]
 
 
 def _check_sort_key(value: str) -> str:
@@ -66,7 +66,14 @@ def _check_sort_key(value: str) -> str:
     return value
 
 
-SortKey = Annotated[str, AfterValidator(_check_sort_key), Field(examples=["V"])]
+# Phase 8: the rule is also in the SCHEMA (pattern + length), so the apps'
+# generated code and Schemathesis know it; _check_sort_key stays the source of truth.
+SORT_KEY_PATTERN = rf"^[0-9A-Za-z]{{0,{MAX_KEY_LENGTH - 1}}}[1-9A-Za-z]$"
+SortKey = Annotated[
+    str,
+    Field(examples=["V"], min_length=1, max_length=MAX_KEY_LENGTH, pattern=SORT_KEY_PATTERN),
+    AfterValidator(_check_sort_key),  # after the Field, or the pattern isn't documented
+]
 
 
 class OperationBase(CamelModel):
@@ -118,8 +125,8 @@ class MoveStopOp(OperationBase):
 class SetStopVisitedOp(OperationBase):
     type: Literal["SET_STOP_VISITED"]
     stop_id: uuid.UUID
-    visited: bool
-    visited_at: datetime | None = Field(
+    visited: ClientBool
+    visited_at: ClientDateTime | None = Field(
         default=None,
         description="Phase 5, optional: when the traveller ticked it (the phone's clock, with an offset). "
         "Ticked offline at 10:00 and pushed at 20:00 is still 'visited at 10:00'. Left out: the push's "

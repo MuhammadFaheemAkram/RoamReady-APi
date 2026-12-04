@@ -6,7 +6,7 @@ GET / PATCH /settings: the traveller's ACCOUNT settings
 from pydantic import ConfigDict, Field, field_validator
 
 from app.models.enums import DistanceUnit
-from app.schemas.common import CamelModel, TimeZoneName
+from app.schemas.common import CamelModel, ClientBool, TimeZoneName
 
 
 class SettingsResponse(CamelModel):
@@ -34,8 +34,8 @@ class SettingsUpdate(CamelModel):
 
     time_zone: TimeZoneName = Field(default=None, examples=["Asia/Karachi"])
     distance_unit: DistanceUnit = Field(default=None, examples=["MI"])
-    collaborator_alerts: bool = Field(default=None, examples=[False])
-    trip_reminders: bool = Field(default=None, examples=[False])
+    collaborator_alerts: ClientBool = Field(default=None, examples=[False])
+    trip_reminders: ClientBool = Field(default=None, examples=[False])
 
     @field_validator("time_zone", "distance_unit", "collaborator_alerts", "trip_reminders", mode="before")
     @classmethod

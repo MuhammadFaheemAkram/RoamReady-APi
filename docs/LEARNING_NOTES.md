@@ -387,3 +387,58 @@ OpenStreetMap data is under the ODbL: show "© OpenStreetMap contributors" where
 ### Tests that never touch the network
 - `respx` mocks httpx at the transport level: the real client code runs, the network doesn't.
 - A REAL recorded Overpass answer (trimmed to 14 elements) in `tests/fixtures/`: the tests meet the real API's quirks (ways with a `center`, `name:en`, a hotel tagged as a castle) without calling it.
+
+---
+
+## Phase 8: Production
+
+### The edge decides who the client is
+- Behind a proxy, the API sees the proxy's address. The real one comes in `X-Forwarded-For`, and Uvicorn's `--proxy-headers` reads it.
+- `$proxy_add_x_forwarded_for` APPENDS nginx's view to whatever the client sent. With "trust everything", Uvicorn takes the first entry, which is the client's own claim.
+- So anyone could write their own IP address and get a new rate limit on every request. Found in the stack check: 429 never came.
+- The edge must OVERWRITE: `proxy_set_header X-Forwarded-For $remote_addr`. A CDN in front of nginx would need `set_real_ip_from` with the CDN's ranges.
+- Android analogy: never trust a value the client can set just because it arrived in a header.
+
+### A CDN is just these rules
+- Content-addressed files (`lisbon.<sha>.json.gz`): the bytes never change for a name, so `immutable` + a year. Served from disk with `sendfile`: Python never runs.
+- The manifest: `max-age=60` from the API, revalidated with its ETag.
+- `proxy_cache_lock`: one request per key goes to the origin; the rest wait for it.
+- `proxy_cache_background_update` + `use_stale updating`: serve the expired copy while ONE request refreshes it.
+- Measured: 100 % of pack, manifest and catalog requests answered by nginx alone. UPDATING / STALE in the log are those rules at work.
+- Location-dependent answers (nearby, locate) are never cached. Their nginx location comes BEFORE the catalog regex, because regex locations match in order.
+
+### Traces: where the time really goes
+- The p95 jumped to 1.2 s about once a minute. The logs said nothing; the trace's slow span was `connect`, before any query.
+- Cause: pool 10 + overflow 10. Overflow connections are CLOSED when they return, so each burst opened new PostgreSQL sessions: 83 in 30 s, each a process fork + a SCRAM password check, ~1 s when they piled up.
+- Fix: pool 20, overflow 0. The same maximum, but they stay open. 0 new connections in a 20-s run; steady p95 ~20 ms.
+- Overflow is for rare spikes, not for every burst. Count the connections: 2 replicas × 20 + worker 10 + scripts < 100 (`max_connections`).
+- Don't trace query strings: nearby's `?lat=&lng=` is a person's location, and traces go to another system with other readers.
+
+### The schema is the contract, so a wrong schema is a bug
+- Pydantic applies the metadata in an `Annotated` in order. `Annotated[float, BeforeValidator(f), Field(ge=-90)]` made the JSON schema contain raw `"ge": -90` (which no client generator reads). A validator before `Field(pattern=...)` dropped the pattern entirely.
+- Rule: `Annotated[type, Field(...), validator]`. The Field first, the validators last.
+- A redirect documented as "200 JSON" is wrong too. A generated client would try to parse it.
+
+### Lax parsing hides client bugs
+- Pydantic's default ("lax") mode turns `0` into `false`, `0` into 1970-01-01, `"1764766800"` into a datetime, `false` into `0.0`.
+- An app never MEANS any of those. If it sends them, it has a bug, and a 422 shows it on the first request instead of a wrong value in the database.
+- `StrictBool`, plus small `BeforeValidator`s that refuse numbers for dates and booleans for numbers.
+- BIGINT: Python's int has no limit, PostgreSQL's BIGINT does (2^63 − 1). Without `le=`, a huge id passed validation and asyncpg refused it: a 500. Now it's in TYPES (`RowId`, `PageBefore`), so a new route can't forget it. The routes added after Phase 1 had forgotten, 7 times.
+
+### Zero-downtime restarts take two sides
+- The app side: SIGTERM → stop accepting, finish in-flight requests (`--timeout-graceful-shutdown`), and Docker's `stop_grace_period` longer than that.
+- The proxy side: a failed connect marks a server down for `fail_timeout` and retries the request on another (`proxy_next_upstream error timeout`; a POST only if it never reached the API).
+- The first run dropped 753 requests: Docker said replica 1 was healthy after 6 s, but nginx still had it marked down (the default `fail_timeout` is 10 s). Restarting replica 2 then left nginx with NO live upstream.
+- Fix: `fail_timeout=3s`, and a deploy that waits until the PROXY trusts the replica, not just Docker. Rerun: 0 dropped.
+- Lesson: "healthy" depends on who you ask. A deploy must wait for the component that routes the traffic.
+
+### Fuzzing finds what you didn't think of
+- 474 tests passed, and Schemathesis still found 32 failures on the first run, 7 of them 500s.
+- Some findings are the API being right (a 412 without `If-Match`, a push to a trip that doesn't exist): those go into a reviewed baseline file. Everything else is a bug.
+- Every real finding became a regular test (`tests/test_fuzz_findings.py`), so it can't come back.
+
+### Containers on an Apple Silicon Mac
+- `postgis/postgis` publishes amd64 only. Under emulation it runs, slowly; `imresamu/postgis` is the same build, multi-arch.
+- `nginx -t` checks the DEFAULT config path. With a custom `-c`, test and reload with the same `-c`.
+- Mount a config DIRECTORY, not a single file: an editor that saves by replacing the file leaves a single-file mount on the old one.
+- The VM costs about 2× on a full scan (452 ms vs 251 ms at 1M places), but with the index it's ~2 ms either way. The index matters far more than the machine.

@@ -13,6 +13,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query
 
 from app.api.deps import CurrentUser, DbSession, ModerationServiceDep, require_role
+from app.api.params import PageBefore, RowId
 from app.models import CandidateStatus, UserRole
 from app.schemas.ingestion import (
     CandidateApproval,
@@ -62,7 +63,7 @@ async def list_imports(
 
 
 @router.get("/imports/{run_id}", response_model=ImportRunOut)
-async def get_import(run_id: int, service: ModerationServiceDep):
+async def get_import(run_id: RowId, service: ModerationServiceDep):
     """One run: QUEUED, RUNNING, SUCCEEDED (with its stats) or FAILED (with the reason)."""
     return await service.get_run(run_id)
 
@@ -72,7 +73,7 @@ async def list_candidates(
     service: ModerationServiceDep,
     city_id: Annotated[str | None, Query(alias="cityId")] = None,
     status: CandidateStatus | None = None,
-    before: int | None = None,
+    before: PageBefore = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ):
     """The moderation queue, newest first. `?status=NEW` is the work to do; DUPLICATEs show what they match."""
@@ -80,12 +81,12 @@ async def list_candidates(
 
 
 @router.get("/candidates/{candidate_id}", response_model=CandidateOut)
-async def get_candidate(candidate_id: int, service: ModerationServiceDep):
+async def get_candidate(candidate_id: RowId, service: ModerationServiceDep):
     return await service.get_candidate(candidate_id)
 
 
 @router.post("/candidates/{candidate_id}/approve", response_model=ReviewResult, responses=REVIEW_ERRORS)
-async def approve_candidate(candidate_id: int, body: CandidateApproval, service: ModerationServiceDep):
+async def approve_candidate(candidate_id: RowId, body: CandidateApproval, service: ModerationServiceDep):
     """
     Make the candidate a catalog place (source OSM, credited in the API).
     Send what OpenStreetMap doesn't have: a description, a photo and a
@@ -95,12 +96,12 @@ async def approve_candidate(candidate_id: int, body: CandidateApproval, service:
 
 
 @router.post("/candidates/{candidate_id}/reject", response_model=ReviewResult, responses=REVIEW_ERRORS)
-async def reject_candidate(candidate_id: int, body: CandidateRejection, service: ModerationServiceDep):
+async def reject_candidate(candidate_id: RowId, body: CandidateRejection, service: ModerationServiceDep):
     """Not for the catalog. Later imports leave it rejected."""
     return await service.reject(candidate_id, body)
 
 
 @router.post("/candidates/{candidate_id}/merge", response_model=ReviewResult, responses=REVIEW_ERRORS)
-async def merge_candidate(candidate_id: int, body: CandidateMerge, service: ModerationServiceDep):
+async def merge_candidate(candidate_id: RowId, body: CandidateMerge, service: ModerationServiceDep):
     """It's a place we already have (by default the one it matched): link it to this OpenStreetMap element."""
     return await service.merge(candidate_id, body)

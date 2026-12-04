@@ -1,0 +1,197 @@
+# ---------------------------------------------------------------------------
+# RoamReady: everything in containers (Phase 8), run for real on Colima.
+#
+#     colima start --cpu 4 --memory 6       (once per boot: the Linux VM)
+#     docker compose up --build -d          (build the image, start everything)
+#     docker compose ps                     (all healthy?)
+#     docker compose logs -f api worker
+#     docker compose --profile demo run --rm seed     (optional: the demo accounts and trip)
+#     docker compose down                   (stop; data and packs stay in the volumes)
+#
+#   proxy     nginx on :8090: THE PACK CDN (pack files straight from disk,
+#             the manifest and the catalog cached briefly), and the load
+#             balancer in front of the API replicas
+#   api  x2   Uvicorn, ONE process each, no published port (only via the proxy)
+#   worker    arq: trip pushes, reminders, pack builds, OpenStreetMap imports (+ the crons)
+#   migrate   `alembic upgrade head` once, then exits
+#   catalog   imports content/ and builds the packs (once; a no-op when unchanged)
+#   seed      (profile "demo", run by hand) the demo travellers, editor and admin
+#   db        PostgreSQL 18 + PostGIS (127.0.0.1:5450 for psql and the load test's seeding)
+#   redis     Redis 8: the job queue
+#   jaeger    the traces: UI on http://localhost:16690 (OTLP in on 4318, inside only)
+#
+# Ports differ from the development setup (8010, 5432) so both can run side
+# by side.
+#
+# Values in ${...} come from .env (never committed): JWT_SECRET_KEY,
+# POSTGRES_PASSWORD, DEMO_USER_PASSWORD. The containers get ONLY the
+# variables listed here (.env itself is not in the image: .dockerignore).
+#
+# CONNECTION BUDGET (PostgreSQL allows 100 by default):
+#   api     2 replicas x 20 pool (no overflow)     = 40
+#   worker  1 process  x 10 (= its 10 jobs)        = 10
+#   migrate, catalog, seed, load-test seeding, psql = a few     -> ~55
+# ---------------------------------------------------------------------------
+
+x-app: &app
+  image: roamready-api:local
+  pull_policy: never
+  environment: &app-env
+    DATABASE_URL: postgresql+asyncpg://roamready_api_user:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/roamready_db
+    REDIS_URL: redis://redis:6379/0
+    JWT_SECRET_KEY: ${JWT_SECRET_KEY:?set JWT_SECRET_KEY in .env}
+    DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+    # log = pushes are only logged. For real FCM: COMPOSE_PUSH_PROVIDER=fcm
+    # (the worker mounts ./secrets read-only; see FIREBASE_CREDENTIALS_FILE).
+    PUSH_PROVIDER: ${COMPOSE_PUSH_PROVIDER:-log}
+    FIREBASE_CREDENTIALS_FILE: secrets/firebase-service-account.json
+    # overpass = the weekly import really calls OpenStreetMap (Mondays 03:00 UTC,
+    # and when an admin starts one). COMPOSE_OSM_PROVIDER=fake: no outside calls.
+    OSM_PROVIDER: ${COMPOSE_OSM_PROVIDER:-overpass}
+    # The per-IP limits (login, register, nearby/locate/search). The load test
+    # sends 300 travellers from ONE address, so it runs with this set to false
+    # (COMPOSE_RATE_LIMIT_ENABLED=false docker compose up -d); real phones have
+    # their own addresses.
+    RATE_LIMIT_ENABLED: ${COMPOSE_RATE_LIMIT_ENABLED:-true}
+    LOG_JSON: "true"
+    # Phase 8: every replica and the worker send their spans to Jaeger.
+    OTEL_ENABLED: "true"
+    OTEL_EXPORTER_ENDPOINT: http://jaeger:4318
+    OTEL_SAMPLE_RATIO: ${COMPOSE_OTEL_SAMPLE_RATIO:-1.0}
+
+services:
+  db:
+    # PostgreSQL 18 with PostGIS 3.6 (the extension the whole geo catalog needs),
+    # in an image built for both Intel and Apple Silicon (see PHASE_8_SUMMARY.md).
+    image: imresamu/postgis:18-3.6-bookworm
+    # pg_stat_statements: total time per query shape, the first thing to look
+    # at when the database is busy.
+    command: ["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=top"]
+    environment:
+      POSTGRES_USER: roamready_api_user
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: roamready_db
+    ports: ["127.0.0.1:5450:5432"]   # this Mac only
+    volumes:
+      - db-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roamready_api_user -d roamready_db"]
+      interval: 2s
+      retries: 30
+
+  redis:
+    image: redis:8-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 30
+
+  jaeger:
+    # All-in-one (collector + storage in memory + UI): fine for one machine.
+    # Production keeps traces in Elasticsearch/OpenSearch/Cassandra, sampled.
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["127.0.0.1:16690:16686"]   # the UI; OTLP (4318) stays on the Compose network
+
+  migrate:
+    <<: *app
+    build: .    # only here: with `build` on every service, Compose builds the same image in parallel
+    # The migrations create the extensions (postgis, pg_trgm, unaccent): the
+    # image has them installed, the database user owns the database.
+    command: ["alembic", "upgrade", "head"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  catalog:
+    <<: *app
+    # Imports content/cities/*.yaml and builds every city's pack into the
+    # `packs` volume. Safe on every start: unchanged files change nothing, and
+    # cities an editor changed are skipped (Phase 6).
+    command: ["python", "-m", "scripts.import_content"]
+    volumes:
+      - packs:/app/var/packs
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  seed:
+    <<: *app
+    # Not started by `up`: docker compose --profile demo run --rm seed
+    profiles: ["demo"]
+    command: ["python", "-m", "scripts.seed_demo_data"]
+    volumes:
+      - packs:/app/var/packs
+    depends_on:
+      catalog:
+        condition: service_completed_successfully
+
+  api:
+    <<: *app
+    deploy:
+      replicas: 2
+    environment:
+      <<: *app-env
+      # 20 kept open, NO overflow. With 10 + 10, every connection above 10 was
+      # closed when it came back and opened again on the next burst: 83 new
+      # PostgreSQL sessions in 30 s of load, each a fork + a SCRAM password
+      # check, ~1 s apiece once they piled up (found with the traces: the slow
+      # span was `connect`). Same total, no churn. (docs/PHASE_8_SUMMARY.md)
+      DB_POOL_SIZE: "20"
+      DB_MAX_OVERFLOW: "0"
+    volumes:
+      # Read-only: the API only checks that a pack's file exists (and serves
+      # it if a request ever gets past nginx); the worker writes them.
+      - packs:/app/var/packs:ro
+    depends_on:
+      catalog:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      jaeger:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8010/ready', timeout=3)"]
+      interval: 5s
+      retries: 12
+    stop_grace_period: 20s   # > --timeout-graceful-shutdown 10
+
+  worker:
+    <<: *app
+    command: ["arq", "app.jobs.worker.WorkerSettings"]
+    environment:
+      <<: *app-env
+      DB_POOL_SIZE: "10"      # = WORKER_MAX_JOBS (10 jobs at once): never waits, never churns
+      DB_MAX_OVERFLOW: "0"
+    volumes:
+      - packs:/app/var/packs          # writes the packs (build_pack, refresh_packs)
+      - ./secrets:/app/secrets:ro     # the Firebase key, only if COMPOSE_PUSH_PROVIDER=fcm
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # SIGTERM -> no new jobs; running ones get WORKER_SHUTDOWN_WAIT_SECONDS (20), then cancelled.
+    # An import cut short this way resumes later (its lease goes stale: Phase 7).
+    stop_grace_period: 40s
+
+  proxy:
+    image: nginx:1.28-alpine
+    ports: ["8090:80"]
+    volumes:
+      # A DIRECTORY mount, not the single file: an editor that saves by writing
+      # a new file would leave a single-file mount on the old one (DevJourney's
+      # finding). `docker compose exec proxy nginx -s reload` after an edit.
+      - ./deploy/nginx:/etc/nginx/conf.d:ro
+      - packs:/srv/packs:ro           # the pack files, served straight from disk
+    command: ["nginx", "-c", "/etc/nginx/conf.d/nginx.conf", "-g", "daemon off;"]
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  db-data:
+  redis-data:
+  packs:

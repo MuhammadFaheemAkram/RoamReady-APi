@@ -23,7 +23,7 @@ from pydantic import ConfigDict, Field, StringConstraints
 from app.domain.content import Description, HttpsUrl, Name, PlaceSlug
 from app.models.enums import CandidateStatus, CatalogStatus, ImportStatus, PlaceCategory
 from app.schemas.admin import AuditActor, PlaceAdmin
-from app.schemas.common import CamelModel, UtcDateTime
+from app.schemas.common import CamelModel, ClientBool, ClientFloat, UtcDateTime
 
 Note = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
 
@@ -92,11 +92,11 @@ class CandidateApproval(CamelModel):
 
     description: Description
     image_url: HttpsUrl
-    rating: float = Field(ge=0, le=5)
+    rating: ClientFloat = Field(ge=0, le=5)
     id: PlaceSlug | None = Field(default=None, description="default: from the name, e.g. tower-of-belem")
     name: Name | None = None
     category: PlaceCategory | None = None
-    ignore_duplicate: bool = Field(
+    ignore_duplicate: ClientBool = Field(
         default=False, description="approve a DUPLICATE anyway (it really is a different place)"
     )
     note: Note | None = None

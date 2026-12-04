@@ -61,7 +61,13 @@ PlaceSlug = Annotated[str, StringConstraints(pattern=SLUG_PATTERN, min_length=2,
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=120)]
 Description = Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=600)]
 Tip = Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=200)]
-HttpsUrl = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^https://\S+$", max_length=500)]
+# Printable ASCII after https:// (Phase 8). It was `\S+`, but "not
+# whitespace" isn't the same set in Python and in the JSON Schema (ECMA)
+# regex the apps and Schemathesis use: U+0085 is whitespace to Python only,
+# so a generated URL the schema allowed was refused. A real URL is ASCII
+# anyway (anything else is percent-encoded: caf%C3%A9.jpg).
+HTTPS_URL_PATTERN = r"^https://[!-~]+$"
+HttpsUrl = Annotated[str, StringConstraints(strip_whitespace=True, pattern=HTTPS_URL_PATTERN, max_length=500)]
 
 # The geography checks (see the module docstring).
 MAX_PLACE_DISTANCE_FROM_CITY_M = 50_000

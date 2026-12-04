@@ -41,7 +41,7 @@
   - measured (`scripts/measure_packs.py`): packs are 43 % of the JSON; a repeat "Sync all" goes from 9 requests to 1 (304); one changed city: 2 requests.
 
   396 tests. See [PHASE_6_SUMMARY.md](PHASE_6_SUMMARY.md).
-- **Phase 7 built, awaiting review** (2026-12-04):
+- **Phase 7 committed** (`eb1be90`, 2026-12-04):
   - OpenStreetMap places through the Overpass API, behind a `PlaceSource` interface (a fake for tests and offline work);
   - a resilient client: timeouts, backoff with full jitter, `Retry-After`, a circuit breaker, one request at a time;
   - import runs as arq jobs (a lease, a fencing token, batches of 50 committed and upserted), a weekly cron and a resume cron;
@@ -52,6 +52,16 @@
   - live: Lisbon in ~40 s and 1 request: 547 fetched, 150 staged, 3 duplicates found (all correct).
 
   474 tests. See [PHASE_7_SUMMARY.md](PHASE_7_SUMMARY.md).
+- **Phase 8 built, awaiting review** (2026-12-04):
+  - Docker Compose on Colima: PostGIS (`imresamu/postgis`: the official image is amd64-only), Redis, API ×2, the worker, Jaeger, and nginx as the pack CDN + cache + load balancer;
+  - OpenTelemetry (off by default): requests, SQL, Redis, jobs and the Overpass calls in one trace; query strings (locations) dropped;
+  - Schemathesis over every operation: 32 failures (7 BIGINT 500s, lax booleans / dates / numbers, schema mismatches) fixed; 5,469 cases clean; a 13-entry baseline;
+  - the mixed load test: 300 travellers, 286 req/s, 0 errors; nginx answered 100 % of pack, manifest and catalog requests alone;
+  - a rolling restart with 0 dropped requests (the first run: 753 × 502, nginx's `fail_timeout`);
+  - nearby at 1M places in the Docker PostGIS: 2.1 ms with the GiST index, 452 ms without;
+  - found and fixed: `X-Forwarded-For` spoofing past the rate limits; connection-pool churn (pool 20 + overflow 0).
+
+  499 tests. See [PHASE_8_SUMMARY.md](PHASE_8_SUMMARY.md).
 
 ---
 

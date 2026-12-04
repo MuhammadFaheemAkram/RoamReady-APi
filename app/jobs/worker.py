@@ -44,6 +44,7 @@ from app.core.database import SessionLocal
 from app.core.logging import setup_logging
 from app.core.push import get_sender
 from app.core.queue import redis_settings
+from app.core.tracing import setup_tracing, shutdown_tracing, traced_job
 from app.integrations.overpass import new_gate
 from app.jobs.import_jobs import resume_stale_imports, run_place_import, weekly_place_imports
 from app.jobs.pack_jobs import build_pack, refresh_packs
@@ -57,6 +58,11 @@ async def startup(ctx: dict) -> None:
     # would ALSO reach ours (the root logger) and be printed twice.
     logging.getLogger("arq").propagate = False
     ctx["sessions"] = SessionLocal
+    # Phase 8: OpenTelemetry, when OTEL_ENABLED. Every job below is wrapped
+    # in traced_job: one span per run (app/core/tracing.py).
+    from app.core.database import engine
+
+    setup_tracing("roamready-worker", [engine.sync_engine])
     # The push sender (FCM or log), created once: initializing the Firebase
     # app reads the service-account key and sets up its HTTP client.
     ctx["push"] = get_sender()
@@ -69,6 +75,7 @@ async def shutdown(ctx: dict) -> None:
     from app.core.database import engine
 
     await engine.dispose()
+    shutdown_tracing()
 
 
 class WorkerSettings:
@@ -76,12 +83,13 @@ class WorkerSettings:
 
     # An import may wait ~45 s for Overpass, plus retries and backoff: its
     # own timeout, longer than the default 60 s of the quick jobs.
-    functions = [send_trip_activity, build_pack, func(run_place_import, timeout=900)]
+    # Phase 8: traced_job keeps each function's name (arq finds jobs by it).
+    functions = [traced_job(send_trip_activity), traced_job(build_pack), func(traced_job(run_place_import), timeout=900)]
     cron_jobs = [
-        cron(send_trip_reminders, minute={0, 15, 30, 45}, run_at_startup=True),
-        cron(refresh_packs, minute=5, run_at_startup=True),
-        cron(weekly_place_imports, weekday="mon", hour=3, minute=0),
-        cron(resume_stale_imports, minute={2, 12, 22, 32, 42, 52}),
+        cron(traced_job(send_trip_reminders), minute={0, 15, 30, 45}, run_at_startup=True),
+        cron(traced_job(refresh_packs), minute=5, run_at_startup=True),
+        cron(traced_job(weekly_place_imports), weekday="mon", hour=3, minute=0),
+        cron(traced_job(resume_stale_imports), minute={2, 12, 22, 32, 42, 52}),
     ]
     on_startup = startup
     on_shutdown = shutdown

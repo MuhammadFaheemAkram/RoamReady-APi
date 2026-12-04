@@ -40,20 +40,27 @@ import sys
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
+from app.core.tracing import current_trace_id
+
 
 # "-" when there's no request (startup, the background scheduler).
 request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
 # Attributes every LogRecord has. Anything else was passed with extra={...}
 # and is added to the JSON as its own field.
-STANDARD_RECORD_FIELDS = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime", "request_id"}
+STANDARD_RECORD_FIELDS = set(logging.makeLogRecord({}).__dict__) | {"message", "asctime", "request_id", "trace_id"}
 
 
 class RequestIdFilter(logging.Filter):
-    """Adds `record.request_id` to every log record (a filter can also modify)."""
+    """
+    Adds `record.request_id` to every log record (a filter can also modify),
+    and `record.trace_id` (Phase 8): with tracing on, a log line leads to its
+    trace in Jaeger.
+    """
 
     def filter(self, record: logging.LogRecord) -> bool:
         record.request_id = request_id_var.get()
+        record.trace_id = current_trace_id()
         return True  # True = keep the record
 
 
@@ -68,6 +75,9 @@ class JsonFormatter(logging.Formatter):
             "message": record.getMessage(),
             "request_id": getattr(record, "request_id", "-"),
         }
+        trace_id = getattr(record, "trace_id", None)
+        if trace_id is not None:
+            entry["trace_id"] = trace_id
         for key, value in record.__dict__.items():
             if key not in STANDARD_RECORD_FIELDS:
                 entry[key] = value

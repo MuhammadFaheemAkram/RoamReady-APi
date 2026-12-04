@@ -27,10 +27,13 @@ from app.core.queue import close_queue
 from app.core.exceptions import register_exception_handlers
 from app.core.logging import setup_logging
 from app.core.middleware import request_context_middleware
+from app.core.tracing import instrument_app, setup_tracing, shutdown_tracing
 
 # Configure logging FIRST, so everything below can log.
 setup_logging(settings.log_level, settings.log_json)
 logger = logging.getLogger(__name__)
+# Phase 8: OpenTelemetry, when OTEL_ENABLED (app/core/tracing.py).
+setup_tracing("roamready-api", [engine.sync_engine])
 
 
 @asynccontextmanager
@@ -39,6 +42,7 @@ async def lifespan(api: FastAPI) -> AsyncIterator[None]:
     yield  # the app serves requests while we're paused here
     await close_queue()  # Phase 4: the Redis connection of the job queue, if one was opened
     await engine.dispose()
+    shutdown_tracing()  # Phase 8: send the last spans
 
 
 app = FastAPI(
@@ -60,3 +64,6 @@ app.include_router(health.router)
 app.include_router(api_router, prefix=settings.api_v1_prefix)
 # Phase 6: the pack files, outside /api/v1 (static files: nginx serves them in Phase 8).
 app.include_router(packs.files_router)
+# Phase 8: a SERVER span per request (no-op when tracing is off). Added last,
+# so it wraps everything, our request middleware included.
+instrument_app(app)

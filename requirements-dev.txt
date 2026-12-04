@@ -19,3 +19,8 @@ hypothesis==6.170.27
 # Phase 7: answers httpx requests with RECORDED responses (tests never call
 # OpenStreetMap): a 429 storm, timeouts, HTML instead of JSON, on demand.
 respx==0.23.1
+
+# Phase 8: FUZZES every endpoint from the OpenAPI schema (scripts/fuzz_api.py):
+# hundreds of generated requests per operation, every answer checked against
+# the schema. Finds the 500s and contract gaps nobody wrote a test for.
+schemathesis==4.34.4

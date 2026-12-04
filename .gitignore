@@ -20,3 +20,6 @@ var/
 
 # Hypothesis example database (Phase 2's property tests)
 .hypothesis/
+
+# Schemathesis example database (Phase 8, scripts/fuzz_api.py); its reports go to var/fuzz/
+.schemathesis/

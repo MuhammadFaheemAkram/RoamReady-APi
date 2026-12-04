@@ -47,7 +47,7 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - the import no longer overwrites a city an editor changed (`--force` does), and hands it back to the files once they match;
 - measured: packs are 43 % of the JSON's size; a repeat "Sync all" goes from 9 requests to 1.
 
-**Phase 7 (this version):**
+**Phase 7:**
 - importing places from OpenStreetMap (the Overpass API): an admin asks for "Lisbon", the worker fetches, parses and stages up to 150 candidates (and a weekly cron refreshes every city);
 - a resilient HTTP client: timeouts, retries with exponential backoff and full jitter, `Retry-After`, a circuit breaker, one request at a time per worker;
 - duplicates of catalog places found in one SQL query (the same OSM element, or a similar name within 150 m);
@@ -55,6 +55,14 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - crash-safe runs: a lease with a heartbeat, a fencing token, batches that commit on their own, and an upsert, so a run killed half-way resumes without duplicates;
 - sabotage tests (a 429 storm, timeouts, nonsense answers, a crash mid-run) on a REAL recorded Overpass answer; no test touches the network;
 - the trip optimizer is now exact for a normal day (up to 8 stops), and adds Or-opt moves above that.
+
+**Phase 8 (this version):**
+- Docker Compose: PostgreSQL + PostGIS, Redis, two API replicas, the worker, Jaeger, and nginx as the **pack CDN** (pack files from disk, the manifest and the catalog cached briefly) and the load balancer;
+- OpenTelemetry: one trace per request, continued by the job it queued and its calls to OpenStreetMap (off by default, on in Compose; locations never recorded);
+- Schemathesis over every operation: 32 failures found (7 of them 500s) and fixed, then 5,469 cases with none;
+- a mixed load test: 300 travellers, 286 requests a second, 0 errors, nginx answering 100 % of pack, manifest and catalog requests alone;
+- a rolling restart with 0 dropped requests (after fixing a 753-request outage the first run found);
+- found under load: an `X-Forwarded-For` spoof that bypassed the rate limits, and connection-pool churn (p95 from 1.2 s to ~20 ms).
 
 ---
 
@@ -233,9 +241,63 @@ Import the files over cities an editor changed (Phase 6; without it, those citie
 .venv/bin/python -m scripts.import_content --force
 ```
 
+Fuzz every endpoint from the OpenAPI schema (Phase 8; uses the TEST database, a few minutes):
+
+```bash
+PYTHONPATH=. .venv/bin/python -m scripts.fuzz_api --examples 60 --seed 99
+```
+
+### Run it all in Docker (Phase 8)
+
+Everything in containers, as in production: two API replicas behind nginx (the pack CDN), the worker, PostgreSQL + PostGIS, Redis and Jaeger. The ports differ from the development setup, so both can run at once: nginx on **8090**, PostgreSQL on **5450**, Jaeger on **16690**. On a Mac, Docker runs in Colima:
+
+```bash
+colima start --cpu 4 --memory 6
+```
+
+```bash
+docker compose up --build -d
+```
+
+```bash
+docker compose ps
+```
+
+Open http://localhost:8090/docs (through nginx) and http://localhost:16690 (Jaeger: pick `roamready-api`). Every response has an `X-Trace-Id` to search for. The demo accounts:
+
+```bash
+docker compose --profile demo run --rm seed
+```
+
+The mixed load test (the per-IP limits off: 300 travellers from one address), with an editor's change at 20 s and a rolling restart at 30 s:
+
+```bash
+COMPOSE_RATE_LIMIT_ENABLED=false docker compose up -d
+```
+
+```bash
+DB="postgresql+asyncpg://roamready_api_user:$(grep '^POSTGRES_PASSWORD=' .env | cut -d= -f2-)@127.0.0.1:5450/roamready_db" && PYTHONPATH=. .venv/bin/python -m scripts.load_mixed --db-url "$DB" --users 300 --duration 60 --edit-at 20 --restart-at 30
+```
+
+After editing `deploy/nginx/nginx.conf` (the `-c` matters: the config isn't at nginx's default path):
+
+```bash
+docker compose exec proxy nginx -t -c /etc/nginx/conf.d/nginx.conf
+```
+
+```bash
+docker compose exec proxy nginx -c /etc/nginx/conf.d/nginx.conf -s reload
+```
+
+Stop (the data and the packs stay in the volumes):
+
+```bash
+docker compose down
+```
+
 ---
 
-## API (Phases 1–7)
+## API (Phases 1–8)
 
 All under `/api/v1`.
 
@@ -344,6 +406,14 @@ Nearby, locate and search answer with `Cache-Control: private, max-age=60` (they
 
 Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
 
+**Phase 8** adds no endpoints, but makes the contract stricter:
+- a boolean must be `true` / `false` (not `0`), a date or time a string (not a number), a coordinate or rating a number (not `false`);
+- integer ids and `before=` cursors above 2^63 − 1 are a 422;
+- `q` is at most 100 characters;
+- every response carries `X-Trace-Id`.
+
+Through nginx (Docker), pack files come from `/static/packs/` on disk, and the manifest and the public catalog may come from nginx's cache (`X-Cache-Status`).
+
 **Errors** always have one shape: `{"detail", "code", "requestId"}`, plus `errors` for `VALIDATION_ERROR`.
 
 **Timestamps** are ISO-8601 UTC with a `Z`; a trip's `startDate` / `endDate` are plain dates (`2027-05-12`) in the trip's city. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** are always whole metres; `distanceUnit` only tells the apps how to show them.
@@ -358,6 +428,7 @@ roamready-api/
 │   ├── main.py                  the FastAPI app: middleware, error handlers, routers
 │   ├── api/
 │   │   ├── deps.py              dependency injection: DB session, current user, services
+│   │   ├── params.py            BIGINT-safe ids and page cursors (Phase 8)
 │   │   ├── router.py            all /api/v1 routers + their documented errors
 │   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search,
 │   │                            trips (reads), sync (push, pull), sharing (Phase 4),
@@ -366,7 +437,8 @@ roamready-api/
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py),
 │   │                            queue.py (Redis / arq) and push.py (FCM / log) (Phase 4),
-│   │                            resilient_http.py: retries, backoff, circuit breaker (Phase 7)
+│   │                            resilient_http.py: retries, backoff, circuit breaker (Phase 7),
+│   │                            tracing.py: OpenTelemetry (Phase 8)
 │   ├── domain/
 │   │   ├── content.py           the content files' rules (pure: no DB, no HTTP)
 │   │   ├── geo.py               haversine distance in plain Python
@@ -397,8 +469,12 @@ roamready-api/
 │                                ingestion (runs, staging, duplicates), moderation (Phase 7)
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
-├── scripts/                     import_content, seed_demo_data, measure_geo, measure_packs, check_fcm
-├── var/packs/                   the built city packs (gitignored; nginx serves them in Phase 8)
+├── scripts/                     import_content, seed_demo_data, measure_geo, measure_packs, check_fcm,
+│                                fuzz_api + fuzz_baseline.json, load_mixed (Phase 8)
+├── var/packs/                   the built city packs (gitignored; in Docker: the `packs` volume)
+├── Dockerfile                   the API and worker image (Phase 8)
+├── docker-compose.yml           the whole stack: db, redis, jaeger, migrate, catalog, api ×2, worker, proxy
+├── deploy/nginx/nginx.conf      the pack CDN, the cache rules, the load balancer
 ├── tests/                       pytest, against a real PostgreSQL + PostGIS test database;
 │                                fixtures/overpass_lisbon.json = a real, trimmed Overpass answer (Phase 7)
 └── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
@@ -595,6 +671,27 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 
 ---
 
+## Design Decisions (Phase 8)
+
+| Decision | Why |
+| --- | --- |
+| nginx serves the pack files from a shared volume, never the API | Content-addressed files are static: `sendfile` from disk, `immutable`, no Python involved. Production: object storage + a CDN, the same rule |
+| nginx caches only what the API marks `public`, for as long as it says | One source of truth for freshness; `private` answers (yours, or where you are) are never stored |
+| nearby and locate have their own uncached location, written first | They look like catalog paths; regex locations match in order |
+| Stampede lock + stale-while-revalidate on the cache | 300 phones and an expired manifest = one request to the API; nobody waits for the refresh (measured: 0) |
+| `X-Forwarded-For` OVERWRITTEN with `$remote_addr` | Appending let any client choose its IP, and so its rate limit (found and tested) |
+| Pool 20 + overflow 0 per replica | Overflow connections churn (closed on return, reopened on the next burst): 83 new sessions in 30 s and a 1.2 s p95. Same total, no churn |
+| `fail_timeout=3s`; the deploy waits for nginx to trust a replica again | With the default 10 s, a rolling restart left nginx with NO live upstream: 753 × 502. After: 0 |
+| `imresamu/postgis` instead of `postgis/postgis` | The official image is amd64-only; this one is the same build for arm64 (Apple Silicon) too |
+| Tracing off by default, query strings dropped | No exporter needed for development or tests; nearby's `?lat=&lng=` is a traveller's location |
+| The trace context in the job's kwargs | A request and the job it queued are one trace, even across processes |
+| Strict booleans, dates and numbers in requests | A phone never means `0` by `false`; accepting it hides client bugs (found by the fuzzer) |
+| The Field first, validators last, in every `Annotated` | Otherwise Pydantic writes raw `ge` / `le` keys or drops `pattern`: the schema, the contract, was wrong |
+| A fuzz baseline file | Schemathesis doesn't know the business rules; what we read and accepted is written down, everything else fails the run |
+| The load test signs its own tokens and seeds in SQL | 300 logins would measure Argon2 and the login limit, not the app |
+
+---
+
 ## Exercises
 
 1. Add `Porto` to `content/cities/` with two places, run `scripts.import_content`, and watch `/cities` change its ETag while `/cities/lisbon/places` keeps its old one.
@@ -622,3 +719,8 @@ SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
 23. (Phase 7) Run the duplicate query (`MARK_DUPLICATES_SQL` in `app/services/ingestion.py`) by hand in psql for "Torre de Belém". Then lower the threshold to 0.3: what new matches appear, and which of them are wrong?
 24. (Phase 7) In `ingestion._heartbeat`, remove `ImportRun.attempts == attempt` from the UPDATE and run `pytest -k lease`. Explain what a fencing token protects against that the lease alone doesn't.
 25. (Phase 7) Remove the `.where(CityPack.format == PACK_FORMAT)` from `latest_packs_statement` and run `pytest tests/test_packs.py`. Describe the deploy in which this bug would reach real phones.
+26. (Phase 8) With the stack up, `curl -i localhost:8090/api/v1/packs/manifest` three times, then wait 61 s and once more. Read `X-Cache-Status` each time. Then find the same requests in `docker compose logs proxy`: which ones reached the API?
+27. (Phase 8) In `deploy/nginx/nginx.conf`, change the X-Forwarded-For line back to `$proxy_add_x_forwarded_for` and reload. Log in 25 times with a different `X-Forwarded-For` each time. Do you ever get a 429? Put the line back.
+28. (Phase 8) In `app/schemas/admin.py`, move `NotABoolean` before `Field(ge=-90, le=90)` in `Latitude` and run `pytest tests/test_fuzz_findings.py`. Then look at `/openapi.json`: what did the latitude's schema become?
+29. (Phase 8) Set the API's `DB_MAX_OVERFLOW` back to 10 (and the pool to 10), run the load test, and count new connections in `SELECT count(*) FROM pg_stat_activity` every second. Then find a slow request's trace in Jaeger: which span is slow?
+30. (Phase 8) Remove `fail_timeout=3s` from the upstream (the default is 10 s) and set `NGINX_TRUST_SECONDS = 0` in `scripts/load_mixed.py`. Run with `--restart-at 30`. How many 502s, and in which seconds of the timeline?

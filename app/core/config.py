@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.7.0"  # the phase: shown in /docs
+    app_version: str = "0.8.0"  # the phase: shown in /docs and on every trace
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False
@@ -114,7 +114,7 @@ class Settings(BaseSettings):
     osm_provider: str = Field(default="overpass", pattern="^(overpass|fake)$")
     overpass_url: str = "https://overpass-api.de/api/interpreter"
     # Generic on purpose: no name, e-mail or machine details go to a third party.
-    http_user_agent: str = "RoamReady/0.7 (travel guide learning project)"
+    http_user_agent: str = "RoamReady/0.8 (travel guide learning project)"
     # The query: at most this many elements, and Overpass's own time limit.
     osm_query_limit: int = Field(default=1000, ge=1, le=5000)
     osm_query_timeout_seconds: int = Field(default=90, ge=10, le=600)
@@ -132,6 +132,16 @@ class Settings(BaseSettings):
     # Logging: LOG_JSON=true for servers (one JSON object per line).
     log_level: str = "INFO"
     log_json: bool = False
+
+    # Phase 8: OpenTelemetry tracing (app/core/tracing.py). Off by default;
+    # docker-compose.yml turns it on and sends the spans to Jaeger.
+    otel_enabled: bool = False
+    otel_exporter_endpoint: str = "http://localhost:4318"
+    otel_sample_ratio: float = Field(default=1.0, ge=0, le=1)  # 0.1 = keep one trace in ten
+    # Read by docker-compose.yml (the Compose database's password), never by
+    # the app. Declared so the settings accept it in .env (unknown variables
+    # are refused: that catches typos like JWT_SECRET_KY).
+    postgres_password: str | None = None
 
     model_config = SettingsConfigDict(
         env_file=PROJECT_ROOT / ".env",

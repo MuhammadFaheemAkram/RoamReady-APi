@@ -11,6 +11,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Response
 
 from app.api.deps import CatalogAdminServiceDep, require_role
+from app.api.params import PageBefore
 from app.models import UserRole
 from app.schemas.admin import AuditPage, CityAdmin, CityUpdate, PlaceAdmin, PlaceCreate, PlaceUpdate
 
@@ -89,7 +90,7 @@ async def admin_update_place(
 async def admin_audit(
     service: CatalogAdminServiceDep,
     city_id: Annotated[str | None, Query(alias="cityId")] = None,
-    before: Annotated[int | None, Query(ge=1)] = None,
+    before: PageBefore = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
 ):
     """Who changed what, newest first. `?before=` = the previous page's `nextBefore`."""

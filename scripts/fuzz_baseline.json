@@ -1,0 +1,123 @@
+{
+  "format_version": 1,
+  "schemathesis_version": "4.34.4",
+  "entries": [
+    {
+      "id": "e7256d",
+      "operation": "GET /api/v1/me/sync/pull",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "6b79f4",
+      "operation": "GET /api/v1/search",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "5550be",
+      "operation": "PATCH /api/v1/admin/cities/{city_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "412",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "a25825",
+      "operation": "PATCH /api/v1/admin/cities/{city_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "35a7b9",
+      "operation": "PATCH /api/v1/admin/cities/{city_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "428",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "85e8f3",
+      "operation": "PATCH /api/v1/admin/places/{place_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "412",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "5a9594",
+      "operation": "PATCH /api/v1/admin/places/{place_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "428",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "3c67af",
+      "operation": "PATCH /api/v1/settings",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "1ca657",
+      "operation": "POST /api/v1/admin/candidates/{candidate_id}/merge",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "79306f",
+      "operation": "POST /api/v1/admin/cities/{city_id}/places",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "284615",
+      "operation": "POST /api/v1/auth/register",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "412ed9",
+      "operation": "POST /api/v1/me/sync/push",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    },
+    {
+      "id": "5f480f",
+      "operation": "PUT /api/v1/me/devices/{installation_id}",
+      "check": "positive_data_acceptance",
+      "failure": "RejectedPositiveData",
+      "signature": "422",
+      "first_seen": "2026-12-04",
+      "last_seen": "2026-12-04"
+    }
+  ]
+}

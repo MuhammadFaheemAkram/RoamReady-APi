@@ -16,9 +16,11 @@ from fastapi import APIRouter, Path, Request, Response
 from fastapi.responses import FileResponse, RedirectResponse
 
 from app.api.deps import PackServiceDep
+from app.api.openapi_errors import errors
 from app.core.exceptions import NotFoundError
 from app.core.http_cache import if_none_match_matches
 from app.domain.packs import FILE_NAME_PATTERN
+from app.schemas.errors import ErrorResponse
 from app.schemas.packs import PackManifest
 from app.services.pack_builder import pack_path
 from app.services.pack_service import IMMUTABLE_CACHE_CONTROL, manifest_cache_headers, pack_url
@@ -41,10 +43,21 @@ async def pack_manifest(request: Request, response: Response, service: PackServi
     return manifest
 
 
+# Phase 8 (Schemathesis): documented as what it really is, a 302 with no
+# body (response_class=RedirectResponse: no "application/json" promised),
+# plus the JSON errors.
 @router.get(
     "/{city_id}",
     status_code=302,
-    responses={302: {"description": "Location: the pack file"}, 503: {"description": "PACK_NOT_READY"}},
+    response_class=RedirectResponse,
+    responses={
+        302: {
+            "description": "The city's current pack file",
+            "headers": {"Location": {"description": "/static/packs/<city>.<hash>.json.gz", "schema": {"type": "string"}}},
+        },
+        **errors(404),
+        503: {"model": ErrorResponse, "description": "PACK_NOT_READY: the first build hasn't finished (Retry-After)."},
+    },
 )
 async def city_pack(city_id: str, service: PackServiceDep):
     """
@@ -57,7 +70,14 @@ async def city_pack(city_id: str, service: PackServiceDep):
     return RedirectResponse(pack_url(file_name), status_code=302, headers={"Cache-Control": "public, max-age=60"})
 
 
-@files_router.get("/static/packs/{file_name}", response_class=FileResponse)
+# Outside /api/v1, so the router-level error docs (app/api/router.py) don't
+# reach it: listed here (Phase 8, Schemathesis: the 404 wasn't documented,
+# and the 422 had FastAPI's default body, not ours).
+@files_router.get(
+    "/static/packs/{file_name}",
+    response_class=FileResponse,
+    responses={200: {"content": {"application/gzip": {}}, "description": "The gzipped pack"}, **errors(404, 422)},
+)
 async def pack_file(file_name: Annotated[str, Path(pattern=FILE_NAME_PATTERN)]):
     """
     The pack itself: gzip-compressed JSON (`application/gzip`: gunzip it,

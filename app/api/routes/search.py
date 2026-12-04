@@ -44,7 +44,7 @@ def _invalid(field: str, message: str) -> RequestValidationError:
 async def search(
     response: Response,
     service: SearchServiceDep,
-    q: Annotated[str, Query(max_length=200, description="What the traveller typed. Typos and accents are fine.")],
+    q: Annotated[str, Query(max_length=100, description="What the traveller typed. Typos and accents are fine.")],
     latitude: Annotated[
         float | None, Query(alias="lat", ge=-90, le=90, description="Optional: put results near this point first.")
     ] = None,

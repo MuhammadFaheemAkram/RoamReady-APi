@@ -27,11 +27,11 @@ from pydantic import ConfigDict, Field, StringConstraints, field_validator
 
 from app.domain.content import Description, HttpsUrl, Name, PlaceSlug, Tip
 from app.models.enums import AuditAction, CatalogStatus, PlaceCategory, PlaceSource
-from app.schemas.common import CamelModel, UtcDateTime
+from app.schemas.common import CamelModel, ClientFloat, NotABoolean, UtcDateTime
 
 CityName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
-Latitude = Annotated[float, Field(ge=-90, le=90)]
-Longitude = Annotated[float, Field(ge=-180, le=180)]
+Latitude = Annotated[float, Field(ge=-90, le=90), NotABoolean]
+Longitude = Annotated[float, Field(ge=-180, le=180), NotABoolean]
 
 
 class Bounds(CamelModel):
@@ -113,7 +113,7 @@ class PlaceCreate(CamelModel):
     description: Description
     category: PlaceCategory
     image_url: HttpsUrl
-    rating: float = Field(ge=0, le=5)
+    rating: ClientFloat = Field(ge=0, le=5)
     latitude: Latitude
     longitude: Longitude
 
@@ -125,7 +125,7 @@ class PlaceUpdate(CamelModel):
     description: Description = None
     category: PlaceCategory = None
     image_url: HttpsUrl = None
-    rating: float = Field(default=None, ge=0, le=5)
+    rating: ClientFloat = Field(default=None, ge=0, le=5)
     latitude: Latitude = None
     longitude: Longitude = None
     status: Literal["ACTIVE", "RETIRED"] = Field(
