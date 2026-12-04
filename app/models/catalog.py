@@ -25,13 +25,34 @@ README, "The catalog".)
 
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, Computed, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import DDL, CheckConstraint, Computed, DateTime, Enum, Float, ForeignKey, Index, Integer, String, Text, event, func, text
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin
 from app.models.enums import CatalogStatus, PlaceCategory
-from app.models.geo import POINT_FROM_LAT_LNG, Geography
+from app.models.geo import BOX_FROM_BOUNDS, POINT_FROM_LAT_LNG, Geography
+
+# ---------------------------------------------------------------------------
+# SEARCH TEXT FOLDING (Phase 2): roam_fold('Belém Tower') = 'belem tower'.
+#
+# Travellers type without accents ("Belem", "Guell", "Sao Paulo"), so search
+# compares FOLDED text: lower case, accents removed (the `unaccent`
+# extension). To INDEX an expression, PostgreSQL requires every function in
+# it to be IMMUTABLE (same input -> same output, forever). unaccent() is only
+# STABLE: its result depends on which dictionary the search_path finds. So we
+# wrap it in our own function that names the dictionary explicitly
+# ('public.unaccent') and declare THAT immutable: the standard recipe.
+#
+# Defined HERE so both the migration and the tests' create_all use the same
+# text (the event below runs it before the tables are created).
+ROAM_FOLD_SQL = """
+CREATE OR REPLACE FUNCTION roam_fold(value text) RETURNS text
+LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE
+AS $$ SELECT lower(public.unaccent('public.unaccent'::regdictionary, value)) $$
+"""
+event.listen(Base.metadata, "before_create", DDL(ROAM_FOLD_SQL))
+event.listen(Base.metadata, "after_drop", DDL("DROP FUNCTION IF EXISTS roam_fold(text)"))
 
 # The rules a coordinate must follow, written ONCE for both tables.
 LATITUDE_RULE = "latitude BETWEEN -90 AND 90"
@@ -48,6 +69,9 @@ class City(TimestampMixin, Base):
         # ONE line (a < b < c) and can't answer "near this point"; GiST
         # stores nested bounding boxes and can (Phase 2 measures it).
         Index("ix_cities_location", "location", postgresql_using="gist"),
+        # Phase 2: "which city am I in?" asks "which box covers this point?".
+        Index("ix_cities_bounds", "bounds", postgresql_using="gist"),
+        CheckConstraint("bounds_south < bounds_north AND bounds_west < bounds_east", name="bounds_order"),
     )
 
     id: Mapped[str] = mapped_column(String(60), primary_key=True)
@@ -74,6 +98,17 @@ class City(TimestampMixin, Base):
         Geography("Point"), Computed(POINT_FROM_LAT_LNG, persisted=True), deferred=True, deferred_raiseload=True
     )
 
+    # Phase 2: the city's area as a box (content/cities/*.yaml, `bounds:`),
+    # four plain numbers plus the polygon PostgreSQL computes from them (the
+    # same "one source of truth" idea as `location`).
+    bounds_south: Mapped[float] = mapped_column(Float)
+    bounds_west: Mapped[float] = mapped_column(Float)
+    bounds_north: Mapped[float] = mapped_column(Float)
+    bounds_east: Mapped[float] = mapped_column(Float)
+    bounds: Mapped[object] = mapped_column(
+        Geography("Polygon"), Computed(BOX_FROM_BOUNDS, persisted=True), deferred=True, deferred_raiseload=True
+    )
+
     status: Mapped[CatalogStatus] = mapped_column(
         Enum(CatalogStatus, name="catalog_status"), default=CatalogStatus.ACTIVE, server_default=CatalogStatus.ACTIVE.value
     )
@@ -98,6 +133,11 @@ class Place(TimestampMixin, Base):
         Index("ix_places_location", "location", postgresql_using="gist"),
         # "The places of Lisbon that are still listed", the most common question.
         Index("ix_places_city_id_status", "city_id", "status"),
+        # Phase 2: fuzzy name search. A GIN index of the TRIGRAMS of the
+        # folded name ("eiffel tower" -> "  e", " ei", "eif", "iff", ...):
+        # PostgreSQL finds names sharing many trigrams with the query
+        # without reading every row (measured in PHASE_2_SUMMARY).
+        Index("ix_places_name_trgm", text("roam_fold(name) gin_trgm_ops"), postgresql_using="gin"),
     )
 
     id: Mapped[str] = mapped_column(String(80), primary_key=True)

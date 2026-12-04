@@ -14,6 +14,13 @@ timeZone: America/New_York
 latitude: 40.7128
 longitude: -74.006
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 40.477
+  west: -74.259
+  north: 40.917
+  east: -73.7
+
 places:
 
 - id: newyork-centralpark

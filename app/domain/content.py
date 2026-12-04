@@ -33,7 +33,10 @@ WHAT IS CHECKED (errors name the file, so an editor can fix them)
         a minus sign lost (Cape Town is at -33.9, not 33.9, which is in
         Lebanon), or a place filed under the wrong city;
       * two places of one city are not at the SAME spot (< 5 m apart),
-        which is almost always a copy-paste of coordinates.
+        which is almost always a copy-paste of coordinates;
+      * (Phase 2) the city's BOUNDS box: south < north, west < east, the
+        centre inside it, and every place of the city inside it. The box is
+        what "which city am I in?" checks (app/services/geo_service.py).
 """
 
 import json
@@ -66,6 +69,9 @@ MIN_DISTANCE_BETWEEN_PLACES_M = 5
 
 KNOWN_TIME_ZONES = available_timezones()
 
+# Words used in API paths next to ids (Phase 2): GET /cities/locate, GET /places/nearby.
+RESERVED_IDS = {"locate", "nearby", "search"}
+
 
 class ContentError(Exception):
     """The content files are invalid. `problems` lists every problem found (not just the first)."""
@@ -92,6 +98,28 @@ class PlaceContent(ContentModel):
     longitude: float = Field(ge=-180, le=180)
 
 
+class BoundsContent(ContentModel):
+    """
+    The city's area as a box of latitudes and longitudes (Phase 2).
+
+    A box is a rough shape for a city (a real city boundary is a polygon of
+    hundreds of points, see Future Improvements in PHASE_2_SUMMARY), but it
+    answers "am I in Lisbon?" well enough for a travel guide, and editors can
+    write it by hand: read the four edges off any map.
+
+    No city in the catalog crosses the 180th meridian (Fiji, the Aleutians),
+    where `west < east` stops being true; the check below would refuse it.
+    """
+
+    south: float = Field(ge=-90, le=90)
+    west: float = Field(ge=-180, le=180)
+    north: float = Field(ge=-90, le=90)
+    east: float = Field(ge=-180, le=180)
+
+    def contains(self, latitude: float, longitude: float) -> bool:
+        return self.south <= latitude <= self.north and self.west <= longitude <= self.east
+
+
 class CityContent(ContentModel):
     id: CitySlug
     name: Name
@@ -102,6 +130,7 @@ class CityContent(ContentModel):
     time_zone: str
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    bounds: BoundsContent
     places: list[PlaceContent] = Field(min_length=1)
 
     @field_validator("time_zone")
@@ -145,15 +174,30 @@ def _describe(error: ValidationError, file_name: str) -> list[str]:
     return lines
 
 
+def _check_bounds(city: CityContent, file_name: str) -> list[str]:
+    bounds = city.bounds
+    if bounds.south >= bounds.north or bounds.west >= bounds.east:
+        return [f"{file_name}: bounds must have south < north and west < east"]
+    if not bounds.contains(city.latitude, city.longitude):
+        return [f"{file_name}: the city's centre is outside its bounds"]
+    return []
+
+
 def _check_geography(city: CityContent, file_name: str) -> list[str]:
-    problems = []
+    problems = _check_bounds(city, file_name)
+    bounds = city.bounds
+    bounds_usable = bounds.south < bounds.north and bounds.west < bounds.east
     for place in city.places:
         distance = haversine_m(city.latitude, city.longitude, place.latitude, place.longitude)
+        # ONE message per mistake: a pin 7,000 km away is also outside the
+        # box, but "swapped? lost minus sign?" is the message that helps.
         if distance > MAX_PLACE_DISTANCE_FROM_CITY_M:
             problems.append(
                 f"{file_name}: place {place.id!r} is {distance / 1000:.0f} km from {city.name}'s centre "
                 f"(max {MAX_PLACE_DISTANCE_FROM_CITY_M // 1000} km). Latitude and longitude swapped? A lost minus sign?"
             )
+        elif bounds_usable and not bounds.contains(place.latitude, place.longitude):
+            problems.append(f"{file_name}: place {place.id!r} is outside {city.name}'s bounds")
 
     # Every pair of places once: (0,1), (0,2), (1,2), ... A city has tens of
     # places, so n*n/2 comparisons are nothing.
@@ -194,6 +238,15 @@ def load_content(content_dir: Path) -> Content:
         except ValidationError as error:
             problems.extend(_describe(error, path.name))
             continue
+
+        # Phase 2: /cities/locate and /places/nearby share their paths with
+        # /cities/{id} and /places/{id}. A city called "locate" could never be
+        # opened, so these words can't be ids.
+        if city.id in RESERVED_IDS:
+            problems.append(f"{path.name}: {city.id!r} is a reserved word (an API path), not a city id")
+        for place in city.places:
+            if place.id in RESERVED_IDS:
+                problems.append(f"{path.name}: {place.id!r} is a reserved word (an API path), not a place id")
 
         # The file name IS the id: you find Lisbon in lisbon.yaml, always.
         if path.stem != city.id:

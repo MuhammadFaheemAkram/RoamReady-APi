@@ -14,6 +14,13 @@ timeZone: Africa/Johannesburg
 latitude: -33.9249
 longitude: 18.4241
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: -34.1
+  west: 18.35
+  north: -33.85
+  east: 18.55
+
 places:
 
 - id: table-mountain

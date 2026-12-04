@@ -117,3 +117,15 @@ def catalog_cache_headers(etag: str) -> dict[str, str]:
 def not_modified(etag: str) -> Response:
     """304: no body, but the same validators (RFC 9110 15.4.5)."""
     return Response(status_code=304, headers=catalog_cache_headers(etag))
+
+
+# ---------------------------------------------------------------- Phase 2
+# Nearby, locate and search answers depend on WHERE the traveller is. They
+# are NOT shared-cacheable: a CDN keeping "places near 38.7139,-9.1394" would
+# store people's positions and almost never get the same URL twice. So:
+#   private    -> only the phone itself may keep it;
+#   max-age=60 -> a phone that asks again within a minute (the map wiggled
+#                 back) reuses its copy. A minute is short enough that a
+#                 catalog change shows up quickly.
+# No ETag: the answer is cheap to compute and rarely asked twice exactly.
+GEO_CACHE_CONTROL = "private, max-age=60"

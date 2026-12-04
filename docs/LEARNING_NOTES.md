@@ -58,3 +58,57 @@ Rows that other rows will point at (trips, saved places) get a `status`, never a
 - DevJourney kept its catalog JSON in memory because building it took 6 queries.
 - Here every answer is 1–2 indexed queries over a few dozen rows, so a cache would only add staleness.
 - HTTP caching (max-age, 304) already removes most repeat work.
+
+---
+
+## Phase 2: Geo Queries and Search
+
+### ST_DWithin, not ST_Distance < r
+- Both give the same rows.
+- Only `ST_DWithin` can ask the GiST index for candidates first: 1 ms instead of 269 ms at a million places.
+- Rule: put **index-aware predicates** in WHERE, and computed values in SELECT / ORDER BY.
+
+### Radius vs KNN
+- "Within 2 km, nearest first": `ST_DWithin` + `ORDER BY ST_Distance`. The index narrows, then a small sort.
+- "The 10 nearest, however far": `ORDER BY location <-> point LIMIT 10`. The index walks outwards; there's no radius to guess.
+
+### A geography box isn't a lat/lng rectangle
+- In `geography`, a polygon's edges are **great circles** (the shortest path on the globe).
+- Between two corners at 38.68° N, the edge bows north by ~3 m in the middle.
+- Fine for "am I in Lisbon?", but a test that picks points exactly on the drawn edge will disagree. The property test keeps 100 m away from the edges.
+
+### Trigrams
+- `show_trgm('eifel')` = `{"  e"," ei","eif","el ","fel","ife"}`.
+- **similarity** compares whole strings; **word_similarity** compares the query with the best-matching PART of the name. That's what a search box needs.
+- `a <% b` is true when `word_similarity(a, b) >= pg_trgm.word_similarity_threshold`. This form can use a GIN trigram index; a WHERE on `word_similarity(...) >= 0.5` can't.
+- **Calibrate the threshold on real data:** 0.5 here (the default is 0.6).
+
+### IMMUTABLE vs STABLE
+- An index stores computed values, so the function must give the same output for the same input **forever** (IMMUTABLE).
+- `unaccent` is STABLE (its dictionary could change), so it can't be indexed directly.
+- The recipe: an IMMUTABLE SQL wrapper that names the dictionary, here `roam_fold`. If the dictionary ever changes, REINDEX.
+
+### set_config(..., true) and the pool
+- Settings changed with `SET` live on the CONNECTION. With a pool, the next request on that connection would inherit them.
+- `set_config(name, value, true)` (= `SET LOCAL`) lasts only until COMMIT or ROLLBACK. A test proves it.
+
+### Route order
+- FastAPI tries routes in the order they were added.
+- `/cities/{city_id}` before `/cities/locate` means "locate" is a city id → 404.
+- Register the specific routes first, and refuse the reserved words as ids.
+
+### Adding a NOT NULL column to a full table
+1. Add it as nullable.
+2. Backfill.
+3. `SET NOT NULL`.
+
+If the real values come from somewhere else (the content files), the backfill must also make that source re-apply. Here it blanks the content hash, or the placeholder stays forever.
+
+### Property-based tests
+- State a rule, let Hypothesis generate the cases, and compare with an independent implementation (haversine vs PostGIS; brute force vs `ST_DWithin`).
+- When a rule fails, Hypothesis **shrinks** the case to the simplest failure: `(0,0) → (0,1)`, one degree along the equator.
+
+### Caching location-dependent answers
+- `public` for the catalog: the same for everyone, so a CDN can share it.
+- `private, max-age=60` for nearby, locate and search: they contain a position, so only the phone keeps them.
+

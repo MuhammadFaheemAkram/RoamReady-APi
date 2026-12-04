@@ -19,7 +19,7 @@ class Settings(BaseSettings):
     """Each attribute is read from the env variable with the same (upper-case) name."""
 
     app_name: str = "RoamReady API"
-    app_version: str = "0.1.0"  # the phase: shown in /docs
+    app_version: str = "0.2.0"  # the phase: shown in /docs
 
     # Log every SQL statement. Turn on while learning to SEE what the ORM sends.
     sql_echo: bool = False
@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     login_limit_per_ip_per_minute: int = Field(default=20, ge=1)
     login_limit_per_email_per_minute: int = Field(default=5, ge=1)
     register_limit_per_ip_per_minute: int = Field(default=10, ge=1)
+    # Phase 2: nearby, locate and search are public (no login) and cost a
+    # real query each, so they're limited per IP address. The apps call them
+    # when the map moves or the user pauses typing: 120 a minute is plenty
+    # for a person and still stops a script from scraping the whole map.
+    geo_limit_per_ip_per_minute: int = Field(default=120, ge=1)
 
     # --- The catalog -----------------------------------------------------------
     # How long a phone or a CDN may reuse a catalog answer WITHOUT asking

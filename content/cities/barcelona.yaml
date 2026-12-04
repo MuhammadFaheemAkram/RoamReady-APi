@@ -14,6 +14,13 @@ timeZone: Europe/Madrid
 latitude: 41.3874
 longitude: 2.1686
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 41.32
+  west: 2.07
+  north: 41.47
+  east: 2.23
+
 places:
 
 - id: barcelona-sagrada

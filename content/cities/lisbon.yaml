@@ -14,6 +14,13 @@ timeZone: Europe/Lisbon
 latitude: 38.7223
 longitude: -9.1393
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 38.68
+  west: -9.24
+  north: 38.8
+  east: -9.08
+
 places:
 
 - id: belem-tower

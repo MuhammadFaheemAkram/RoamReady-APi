@@ -213,3 +213,66 @@ def test_hash_changes_with_the_content():
     moved_place = city.places[0].model_copy(update={"latitude": city.places[0].latitude + 0.0001})
     moved = city.model_copy(update={"places": [moved_place] + list(city.places[1:])})
     assert moved.content_hash() != city.content_hash()
+
+
+# ------------------------------------------------------------- Phase 2: bounds
+
+
+def test_every_real_city_has_its_places_and_centre_inside_its_bounds():
+    for city in real_content().cities:
+        assert city.bounds.contains(city.latitude, city.longitude), city.id
+        for place in city.places:
+            assert city.bounds.contains(place.latitude, place.longitude), place.id
+
+
+def test_no_two_real_city_boxes_overlap():
+    # Overlap is allowed (the nearer centre wins), but the catalog has none
+    # today: an overlap between these far-apart cities would be a typo.
+    cities = real_content().cities
+    for first_index in range(len(cities)):
+        for second_index in range(first_index + 1, len(cities)):
+            a = cities[first_index].bounds
+            b = cities[second_index].bounds
+            overlap = a.south < b.north and b.south < a.north and a.west < b.east and b.west < a.east
+            assert not overlap, (cities[first_index].id, cities[second_index].id)
+
+
+def test_bounds_edges_must_be_in_order(tmp_path):
+    city = lisbon_dict()
+    city["bounds"]["south"], city["bounds"]["north"] = city["bounds"]["north"], city["bounds"]["south"]
+    problems = problems_for(tmp_path, city)
+    # One problem, not also "every place is outside" (that follows from it).
+    assert problems == ["lisbon.yaml: bounds must have south < north and west < east"]
+
+
+def test_the_centre_must_be_inside_the_bounds(tmp_path):
+    city = lisbon_dict()
+    city["bounds"]["north"] = 38.70  # Lisbon's centre is at 38.7223
+    problems = problems_for(tmp_path, city)
+    assert "the city's centre is outside its bounds" in problems[0]
+
+
+def test_every_place_must_be_inside_the_bounds(tmp_path):
+    city = lisbon_dict()
+    city["bounds"]["west"] = -9.20  # Belém Tower is at -9.216
+    problems = problems_for(tmp_path, city)
+    assert problems == ["lisbon.yaml: place 'belem-tower' is outside Lisbon's bounds"]
+
+
+def test_bounds_are_required(tmp_path):
+    city = lisbon_dict()
+    del city["bounds"]
+    problems = problems_for(tmp_path, city)
+    assert problems == ["lisbon.yaml: bounds: Field required"]
+
+
+@pytest.mark.parametrize("word", ["locate", "nearby", "search"])
+def test_api_path_words_cannot_be_ids(tmp_path, word):
+    # GET /cities/locate would never reach a city called "locate".
+    city = lisbon_dict()
+    city["id"] = word
+    city["places"][0]["id"] = word
+    problems = problems_for(tmp_path, city, file_name=f"{word}.yaml")
+    assert len(problems) == 2
+    assert "reserved word" in problems[0]
+    assert "reserved word" in problems[1]

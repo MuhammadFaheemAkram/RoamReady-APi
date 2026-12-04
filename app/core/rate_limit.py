@@ -63,6 +63,11 @@ def register_limit() -> Limit:
     return Limit("register:ip", settings.register_limit_per_ip_per_minute)
 
 
+def geo_limit() -> Limit:
+    """Phase 2: /places/nearby, /cities/locate and /search share one budget per IP."""
+    return Limit("geo:ip", settings.geo_limit_per_ip_per_minute)
+
+
 def window_start_of(now: datetime, window_seconds: int) -> datetime:
     """10:15:42 with a 60 s window -> 10:15:00. Every request in that minute shares a row."""
     epoch_seconds = int(now.timestamp())

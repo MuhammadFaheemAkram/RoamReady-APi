@@ -13,13 +13,13 @@
 
 **Status:**
 - Plan **approved on 2026-12-04** with every recommended decision (the list at the end of this file).
-- **Phase 1 built** (2026-12-04, waiting for review):
-  - PostGIS;
-  - accounts, devices, settings (`timeZone`, `distanceUnit`);
-  - the merged catalog: 8 cities and 29 places, with coordinates and time zones;
-  - per-city versions, ETags and 304s.
+- **Phase 1 committed** (`1996e01`, 2026-12-04): PostGIS; accounts, devices, settings; the merged catalog (8 cities, 29 places) with per-city versions, ETags and 304s. See [PHASE_1_SUMMARY.md](PHASE_1_SUMMARY.md).
+- **Phase 2 built** (2026-12-04, waiting for review):
+  - city bounds (content, a generated `geography(Polygon)` column, a 3-step migration);
+  - `GET /places/nearby`, `GET /cities/locate`, `GET /search` (trigrams, unaccent, near-me bonus);
+  - measured at 1M places; Hypothesis property tests.
 
-  86 tests. City bounds moved to Phase 2, where they're used. See [PHASE_1_SUMMARY.md](PHASE_1_SUMMARY.md).
+  159 tests. See [PHASE_2_SUMMARY.md](PHASE_2_SUMMARY.md).
 
 ---
 

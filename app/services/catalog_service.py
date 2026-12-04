@@ -75,7 +75,7 @@ def to_place_response(place: Place) -> PlaceResponse:
     )
 
 
-def _place_count_column():
+def place_count_column():
     """
     A CORRELATED SUBQUERY: for each city row, count its active places.
 
@@ -110,7 +110,7 @@ class CatalogService:
     async def list_cities(self) -> list[CityResponse]:
         """Every active city, A to Z, each with its place count (ONE query)."""
         statement = (
-            select(City, _place_count_column())
+            select(City, place_count_column())
             .where(City.status == CatalogStatus.ACTIVE)
             .order_by(City.name, City.id)
         )
@@ -120,7 +120,7 @@ class CatalogService:
         return responses
 
     async def get_city(self, city_id: str) -> CityResponse:
-        statement = select(City, _place_count_column()).where(City.id == city_id, City.status == CatalogStatus.ACTIVE)
+        statement = select(City, place_count_column()).where(City.id == city_id, City.status == CatalogStatus.ACTIVE)
         row = (await self.db.execute(statement)).first()
         if row is None:
             raise NotFoundError(CITY_NOT_FOUND)

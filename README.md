@@ -6,10 +6,16 @@ The backend for the **RoamReady** travel-guide apps (Android: `~/AndroidStudioPr
 - **Port:** 8010.
 - **Plan:** [docs/ROADMAP.md](docs/ROADMAP.md) has 8 backend phases, then the Android and iOS integrations (7A/7B).
 
-**Phase 1 (this version):**
+**Phase 1:**
 - accounts, login and settings;
 - the merged catalog (8 cities, 29 places) with coordinates;
 - public catalog reads with HTTP caching.
+
+**Phase 2 (this version):**
+- places near a point, nearest first, with distances in metres;
+- "which city am I in?" (city boxes, then the nearest city within 50 km);
+- one search box for cities and places that forgives typos and accents and prefers what's near you;
+- measured on 1M generated places, and checked with Hypothesis property tests.
 
 ---
 
@@ -100,11 +106,11 @@ psql -h localhost -d postgres -c "CREATE DATABASE roamready_db OWNER roamready_a
 ```
 
 ```bash
-psql -h localhost -d roamready_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm"
+psql -h localhost -d roamready_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent"
 ```
 
 ```bash
-psql -h localhost -d roamready_test_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm"
+psql -h localhost -d roamready_test_db -c "CREATE EXTENSION postgis; CREATE EXTENSION pg_trgm; CREATE EXTENSION unaccent"
 ```
 
 **`.env`** (git-ignored) holds `DATABASE_URL`, `TEST_DATABASE_URL`, `JWT_SECRET_KEY` (32+ characters) and `DEMO_USER_PASSWORD`.
@@ -143,9 +149,15 @@ Open http://127.0.0.1:8010/docs. The demo traveller is `demo@roamready.app`, wit
 .venv/bin/python -m pyflakes app tests scripts alembic
 ```
 
+Measure the spatial and trigram indexes on 1M generated places (uses the TEST database, about a minute; don't run the tests at the same time):
+
+```bash
+.venv/bin/python -m scripts.measure_geo
+```
+
 ---
 
-## API (Phase 1)
+## API (Phases 1–2)
 
 All under `/api/v1`.
 
@@ -162,12 +174,17 @@ All under `/api/v1`.
 | GET | `/cities/{cityId}` | no | one city |
 | GET | `/cities/{cityId}/places` | no | its places, best rated first; `?category=FOOD` |
 | GET | `/places/{placeId}` | no | one place |
+| GET | `/places/nearby` | no | `?lat=&lng=&radiusM=2000&category=&limit=20` → places nearest first, with `distanceM` and `cityName` (Phase 2) |
+| GET | `/cities/locate` | no | `?lat=&lng=` → `{match: INSIDE / NEARBY / NONE, city, distanceM}` (Phase 2) |
+| GET | `/search` | no | `?q=eifel&lat=&lng=&limit=10` → `{query, cities, places}` with a `score`; typos and accents are fine (Phase 2) |
+
+Nearby, locate and search answer with `Cache-Control: private, max-age=60` (they depend on where you are) and share a limit of 120 requests a minute per IP address (429 with `Retry-After` beyond it).
 
 Plus `GET /health` (liveness) and `GET /ready` (readiness), outside `/api/v1`.
 
 **Errors** always have one shape: `{"detail", "code", "requestId"}`, plus `errors` for `VALIDATION_ERROR`.
 
-**Dates** are ISO-8601 UTC with a `Z`. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** (from Phase 2) are always in metres; `distanceUnit` only tells the apps how to show them.
+**Dates** are ISO-8601 UTC with a `Z`. **Coordinates** are decimal degrees (WGS 84, what GPS gives). **Distances** are always whole metres; `distanceUnit` only tells the apps how to show them.
 
 ---
 
@@ -180,7 +197,7 @@ roamready-api/
 │   ├── api/
 │   │   ├── deps.py              dependency injection: DB session, current user, services
 │   │   ├── router.py            all /api/v1 routers + their documented errors
-│   │   └── routes/              auth, me, settings, catalog, health
+│   │   └── routes/              auth, me, settings, catalog, geo (nearby, locate), search, health
 │   ├── core/                    config, database, errors, security, rate limits, logging,
 │   │                            middleware, the clock, HTTP caching (http_cache.py)
 │   ├── domain/
@@ -189,10 +206,11 @@ roamready-api/
 │   ├── models/                  SQLAlchemy tables; geo.py = the PostGIS column type
 │   ├── repositories/            queries for users, refresh tokens, devices
 │   ├── schemas/                 request/response shapes (camelCase JSON)
-│   └── services/                auth, account, devices, catalog reads, catalog import
+│   └── services/                auth, account, devices, catalog reads, catalog import,
+│                                geo (nearby, locate), search
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
-├── scripts/                     import_content, seed_demo_data
+├── scripts/                     import_content, seed_demo_data, measure_geo
 ├── tests/                       pytest, against a real PostgreSQL + PostGIS test database
 └── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
 ```
@@ -232,6 +250,27 @@ FROM places p JOIN cities c ON c.id = p.city_id
 WHERE c.id = 'lisbon';
 ```
 
+### Phase 2: the three WHERE questions
+
+| Question | SQL | Index |
+| --- | --- | --- |
+| What's within 2 km? | `WHERE ST_DWithin(location, :pt, 2000) ORDER BY ST_Distance(location, :pt)` | GiST on `places.location` |
+| Which city am I in? | `WHERE ST_Covers(bounds, :pt) OR ST_DWithin(location, :pt, 50000) ORDER BY inside DESC, distance LIMIT 1` | GiST on `cities.bounds` |
+| Find "eifel" | `WHERE roam_fold(:q) <% roam_fold(name) ORDER BY word_similarity(...) + near-me bonus DESC` | GIN trigram on `roam_fold(name)` |
+
+At 1M places, nearby takes 1.1 ms with the index and 251 ms without; searching for a rare word takes 0.02 ms with the index and 843 ms without. `docs/PHASE_2_SUMMARY.md` has the full table, including the one case where the trigram index helps less.
+
+```sql
+-- Try it: what's within 3 km of Rossio, and how far?
+SELECT name, round(ST_Distance(location, ST_SetSRID(ST_MakePoint(-9.1394, 38.7139), 4326)::geography)) AS m
+FROM places
+WHERE ST_DWithin(location, ST_SetSRID(ST_MakePoint(-9.1394, 38.7139), 4326)::geography, 3000)
+ORDER BY m;
+
+-- And why "eifel" finds the tower:
+SELECT show_trgm('eifel'), word_similarity('eifel', 'eiffel tower');
+```
+
 ---
 
 ## Design Decisions (Phase 1)
@@ -248,6 +287,21 @@ WHERE c.id = 'lisbon';
 | `role` (TRAVELLER/EDITOR/ADMIN) from the start | Phases 6–7 need it; adding a column later to a full `users` table is a bigger migration |
 | Account deletion waits for Phase 4 | With shared trips, deleting an account means handing trips over first |
 
+## Design Decisions (Phase 2)
+
+| Decision | Why |
+| --- | --- |
+| A bounds BOX per city, written in the content file | Editors read four edges off any map; real boundary polygons can come with OSM in Phase 7 |
+| Locate: inside a box first, then the nearest centre within 50 km | Standing in Lisbon near its edge you're IN Lisbon, even if another centre is closer; the airport still counts as "near" |
+| `match` = INSIDE / NEARBY / NONE, always a 200 | Being between cities is normal, not an error; the app words the header differently |
+| `ST_DWithin` + sort, not KNN, for nearby | With a radius the index already narrows the rows; KNN is for "nearest N, however far" |
+| Trigram `word_similarity` at 0.5, set per transaction | Calibrated on the real names; transaction-local so it never leaks through the pool |
+| `roam_fold()` = `lower(unaccent())` as an IMMUTABLE wrapper | `unaccent` is STABLE, so it can't be indexed directly; the wrapper is the standard recipe |
+| A near-me bonus capped at 0.25 | Nearby wins ties; a clearly better match far away still wins |
+| `private, max-age=60`, no ETag, for geo answers | The URL contains a position: a shared cache would store people's locations and rarely hit |
+| One rate limit for nearby, locate and search | They're public and each costs a real query |
+| `locate`, `nearby`, `search` can't be ids | They share paths with `/cities/{id}` and `/places/{id}` |
+
 ---
 
 ## Exercises
@@ -256,3 +310,6 @@ WHERE c.id = 'lisbon';
 2. Put a place's latitude and longitude the wrong way round and run `import_content --check`. Read the error.
 3. In psql, find the two places in the whole catalog that are closest to each other, using `ST_Distance` on a self-join. (Phase 2 does this kind of query with an index.)
 4. Why does `GET /cities/kyoto` answer 404 instead of 304 for a retired city, even with `If-None-Match: *`? (Read `routes/catalog.py`.)
+5. (Phase 2) Run `scripts.measure_geo --places 200000`, then change the nearby query to `ST_Distance(...) < 2000` in `geo_service.py` and run `EXPLAIN ANALYZE` on it in psql. What changed in the plan?
+6. (Phase 2) In psql, find the `word_similarity` of your own typos of "Sagrada Família". Which ones fall under 0.5, and why?
+7. (Phase 2) Add a Hypothesis rule: `nearby` with a bigger radius never returns FEWER places than with a smaller one.

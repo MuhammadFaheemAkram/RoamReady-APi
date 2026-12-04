@@ -14,6 +14,13 @@ timeZone: Asia/Tokyo
 latitude: 35.0116
 longitude: 135.7681
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 34.93
+  west: 135.67
+  north: 35.1
+  east: 135.83
+
 places:
 
 - id: fushimi-inari

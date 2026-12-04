@@ -14,6 +14,13 @@ timeZone: Europe/Paris
 latitude: 48.8566
 longitude: 2.3522
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 48.815
+  west: 2.224
+  north: 48.902
+  east: 2.47
+
 places:
 
 - id: paris-eiffel

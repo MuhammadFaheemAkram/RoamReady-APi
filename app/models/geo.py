@@ -40,6 +40,7 @@ Android analogy: the plain numbers are what you'd put in a `LatLng`; the
 geography column is like a spatial index the database keeps for you.
 """
 
+from sqlalchemy import cast, func
 from sqlalchemy.types import UserDefinedType
 
 # WGS 84, the GPS coordinate system.
@@ -70,3 +71,22 @@ class Geography(UserDefinedType):
 # The generated-column expression: (longitude, latitude) -> a geography point.
 # ST_SetSRID says "these numbers are WGS 84"; ::geography switches to round-Earth maths.
 POINT_FROM_LAT_LNG = f"ST_SetSRID(ST_MakePoint(longitude, latitude), {WGS84})::geography"
+
+# Phase 2: a city's BOUNDS box -> a geography polygon. ST_MakeEnvelope takes
+# (xmin = west, ymin = south, xmax = east, ymax = north): longitude first again.
+# On geography the box's edges are great-circle arcs, not lines of latitude,
+# so its top and bottom bulge a little toward the pole (a few metres for a
+# 20 km city): irrelevant for "am I in Lisbon?".
+BOX_FROM_BOUNDS = f"ST_MakeEnvelope(bounds_west, bounds_south, bounds_east, bounds_north, {WGS84})::geography"
+
+
+def make_point(latitude: float, longitude: float):
+    """
+    The SQL expression for a point the APP sent (Phase 2: ?lat=&lng=), the
+    same construction as the stored columns, so they compare correctly:
+
+        CAST(ST_SetSRID(ST_MakePoint(:lng, :lat), 4326) AS geography(Point, 4326))
+
+    The numbers travel as bound PARAMETERS, never pasted into the SQL text.
+    """
+    return cast(func.ST_SetSRID(func.ST_MakePoint(longitude, latitude), WGS84), Geography("Point"))

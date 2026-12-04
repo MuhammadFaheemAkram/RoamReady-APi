@@ -14,6 +14,13 @@ timeZone: Asia/Tokyo
 latitude: 35.6812
 longitude: 139.7671
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 35.53
+  west: 139.56
+  north: 35.82
+  east: 139.92
+
 places:
 
 - id: tokyo-sensoji

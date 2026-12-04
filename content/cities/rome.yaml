@@ -14,6 +14,13 @@ timeZone: Europe/Rome
 latitude: 41.9028
 longitude: 12.4964
 
+# The city's area as a box (decimal degrees): "which city am I in?" (Phase 2).
+bounds:
+  south: 41.8
+  west: 12.37
+  north: 41.99
+  east: 12.6
+
 places:
 
 - id: rome-colosseum
