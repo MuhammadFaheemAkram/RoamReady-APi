@@ -52,7 +52,7 @@
   - live: Lisbon in ~40 s and 1 request: 547 fetched, 150 staged, 3 duplicates found (all correct).
 
   474 tests. See [PHASE_7_SUMMARY.md](PHASE_7_SUMMARY.md).
-- **Phase 8 built, awaiting review** (2026-12-04):
+- **Phase 8 committed** (`c315074`, 2026-12-04):
   - Docker Compose on Colima: PostGIS (`imresamu/postgis`: the official image is amd64-only), Redis, API ×2, the worker, Jaeger, and nginx as the pack CDN + cache + load balancer;
   - OpenTelemetry (off by default): requests, SQL, Redis, jobs and the Overpass calls in one trace; query strings (locations) dropped;
   - Schemathesis over every operation: 32 failures (7 BIGINT 500s, lax booleans / dates / numbers, schema mismatches) fixed; 5,469 cases clean; a 13-entry baseline;
@@ -62,6 +62,7 @@
   - found and fixed: `X-Forwarded-For` spoofing past the rate limits; connection-pool churn (pool 20 + overflow 0).
 
   499 tests. See [PHASE_8_SUMMARY.md](PHASE_8_SUMMARY.md).
+- **Android 7A built, awaiting review** (2026-12-04, RoamReady Android `feature/api-binding`, uncommitted): sign-in and a session gate; the catalog from city packs only (manifest `If-None-Match`, SHA-256 checked); saved places and trips through an outbox of operations + a pull cursor (WorkManager); Room v2 migration that keeps v1's data and queues it; rename / delete / reorder (Kotlin port of the sort keys, checked against 311 vectors from this repo's code). 53 JVM + 34 device tests. Live check passed: v1 data uploaded at the first sign-in, 8 packs downloaded then 304, an offline delete sent within 5 s of reconnecting. See the app's docs/PHASE_7A_SUMMARY.md.
 
 ---
 
