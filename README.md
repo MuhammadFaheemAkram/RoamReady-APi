@@ -297,6 +297,18 @@ docker compose down
 
 ---
 
+## Deployment (AWS EC2)
+
+Runs on the same EC2 instance as SpendWise and the other APIs: one Nginx site with HTTPS, one path per API. This API lives at **`https://<domain>/roamready/`**, as the `roamready-api` systemd service on `127.0.0.1:8010`, with the arq worker as `roamready-worker`, the server's own Redis and a Neon database with PostGIS. One-time setup is `deploy/ec2/setup_server.sh`; after that every deploy (migrations, then the catalog and its packs from `content/`) is one command from your Mac:
+
+```bash
+ssh spendwise-ec2 'sudo bash /opt/roamready/roamready-api/deploy/ec2/deploy.sh'
+```
+
+Steps, the Neon URL change for asyncpg, the pack URLs, your first admin (`scripts.set_role`) and push notifications: **[docs/DEPLOY_EC2.md](docs/DEPLOY_EC2.md)**.
+
+---
+
 ## API (Phases 1–8)
 
 All under `/api/v1`.
@@ -469,15 +481,17 @@ roamready-api/
 │                                ingestion (runs, staging, duplicates), moderation (Phase 7)
 ├── alembic/                     migrations
 ├── content/cities/*.yaml        THE CATALOG: one file per city
-├── scripts/                     import_content, seed_demo_data, measure_geo, measure_packs, check_fcm,
+├── scripts/                     import_content, seed_demo_data, set_role, measure_geo, measure_packs, check_fcm,
 │                                fuzz_api + fuzz_baseline.json, load_mixed (Phase 8)
 ├── var/packs/                   the built city packs (gitignored; in Docker: the `packs` volume)
 ├── Dockerfile                   the API and worker image (Phase 8)
 ├── docker-compose.yml           the whole stack: db, redis, jaeger, migrate, catalog, api ×2, worker, proxy
 ├── deploy/nginx/nginx.conf      the pack CDN, the cache rules, the load balancer
+├── deploy/ec2/                  AWS EC2: setup_server.sh, deploy.sh, run.sh, systemd units (API + worker),
+│                                Nginx files, secrets template
 ├── tests/                       pytest, against a real PostgreSQL + PostGIS test database;
 │                                fixtures/overpass_lisbon.json = a real, trimmed Overpass answer (Phase 7)
-└── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES
+└── docs/                        ROADMAP, PHASE_N_SUMMARY, LEARNING_NOTES, DEPLOY_EC2
 ```
 
 ---
