@@ -67,3 +67,9 @@ app.include_router(packs.files_router)
 # Phase 8: a SERVER span per request (no-op when tracing is off). Added last,
 # so it wraps everything, our request middleware included.
 instrument_app(app)
+
+# EC2, behind https://<domain>/<app>/: Swagger's Authorize posts to the login
+# URL under that prefix, not the site's root (app/core/openapi_paths.py).
+from app.core.openapi_paths import serve_openapi_with_prefix  # noqa: E402
+
+serve_openapi_with_prefix(app)
